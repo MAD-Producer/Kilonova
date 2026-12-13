@@ -225,6 +225,33 @@ impl Session {
         info
     }
 
+    /// Report verified session state separately from the native build target.
+    /// Do not query the platform, load a manifest, or probe a monitor here.
+    fn color_capabilities(&self) -> Value {
+        use motion_effects::native_color::NativeColorRuntime;
+        let prepared = self.color_programs();
+        let surface = self.graphics.as_ref().filter(|g| g.views.colors.is_some());
+        json!({
+            "protocol": 1,
+            "native_target": NativeColorRuntime::bundle_target(),
+            "unprepared_ocio": "reject",
+            "working_precision": self.engine.project().working_precision,
+            "prepared": prepared.map(|programs| json!({
+                "config_key": programs.config().key(),
+                "ocio_version": programs.config().manifest().ocio_version,
+                "surface_program": programs.surface_display().is_some(),
+            })),
+            "display_surface": surface.map(|g| json!({
+                "format": format!("{:?}", g.config.format),
+                "transport": "opaque_srgb8",
+            })),
+            "os_display_profile": false,
+            "hdr_display": false,
+            "managed_video_input": false,
+            "high_bit_depth_video_decode": false,
+        })
+    }
+
     /// Platform-specific video capability declaration.
     ///
     /// Both hosts fill this from the same template; only `decoder`, the container
@@ -473,6 +500,7 @@ impl Session {
             "supported":true,"command":"merge_dimensions","policy":"aligned_keys_shared_interpolation",
             "resampling":false,"on_mismatch":"error_preserves_axes","expressions":"preserved",
             "already_coupled":"no_change","project_format_change":false});
+        snapshot["capabilities"]["color_management"] = self.color_capabilities();
         snapshot["capabilities"]["layer_sampling"]=crate::render_sampling::capabilities();
         snapshot["capabilities"]["layer_switches"] = json!({"supported":true,
             "command":"set_layer_switch","project_format":motion_core::CURRENT_PROJECT_VERSION,

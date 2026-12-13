@@ -321,11 +321,28 @@ fn qualify(events: &winit::event_loop::EventLoop<()>) {
         )
         .unwrap();
         motion_host::session::with_session(id, |session| {
+            let state = session.snapshot()?;
+            let before_attach = &state["capabilities"]["color_management"];
+            assert_eq!(before_attach["prepared"]["surface_program"], true);
+            assert_eq!(
+                before_attach.get("display_surface"),
+                Some(&serde_json::Value::Null)
+            );
             attach(session, &events);
             let config_path = root
                 .path()
                 .join(&project.color_management.resources().unwrap()[0].path);
             std::fs::remove_file(&config_path).unwrap();
+            let state = session.snapshot()?;
+            let attached = &state["capabilities"]["color_management"];
+            assert_eq!(attached["prepared"], before_attach["prepared"]);
+            assert_eq!(attached["display_surface"]["transport"], "opaque_srgb8");
+            assert_eq!(
+                attached["display_surface"]["format"],
+                format!("{:?}", session.graphics.as_ref().unwrap().config.format)
+            );
+            assert_eq!(attached["hdr_display"], false);
+            assert_eq!(attached["os_display_profile"], false);
             for count in [1, 2, 4] {
                 let cells = views(count);
                 let frame = count as f64 / 8.;
@@ -359,6 +376,10 @@ fn qualify(events: &winit::event_loop::EventLoop<()>) {
             );
             assert_eq!(session.engine.history_diagnostics(), history);
             assert_eq!(session.last_presented_frame, frame);
+            assert_eq!(
+                &session.snapshot()?["capabilities"]["color_management"],
+                attached
+            );
             assert_eq!(capture(session, 0.5, &cells, true), previous);
 
             let policy = session.graphics.as_ref().unwrap().renderer.memory_policy();
@@ -452,6 +473,10 @@ fn qualify(events: &winit::event_loop::EventLoop<()>) {
                 session.engine.project().color_management,
                 next.color_management
             );
+            assert_eq!(
+                session.snapshot()?["capabilities"]["color_management"]["prepared"]["config_key"],
+                serde_json::json!(reference.configs[next_config].selection.config_key)
+            );
             Ok(())
         })
         .unwrap();
@@ -461,6 +486,10 @@ fn qualify(events: &winit::event_loop::EventLoop<()>) {
             assert_eq!(
                 session.engine.project().color_management,
                 project.color_management
+            );
+            assert_eq!(
+                session.snapshot()?["capabilities"]["color_management"]["prepared"]["config_key"],
+                serde_json::json!(reference.configs[case.config].selection.config_key)
             );
             checked += check(
                 &capture(session, 1.75, &views(4), false),
@@ -477,6 +506,20 @@ fn qualify(events: &winit::event_loop::EventLoop<()>) {
                 next.color_management
             );
             checked += check(&capture(session, 2., &views(4), false), 4, next_expected);
+            let state = session.snapshot()?;
+            let current = &state["capabilities"]["color_management"];
+            assert_eq!(
+                current["prepared"]["config_key"],
+                serde_json::json!(reference.configs[next_config].selection.config_key)
+            );
+            session.detach();
+            let state = session.snapshot()?;
+            let detached = &state["capabilities"]["color_management"];
+            assert_eq!(detached["prepared"], current["prepared"]);
+            assert_eq!(
+                detached.get("display_surface"),
+                Some(&serde_json::Value::Null)
+            );
             Ok(())
         })
         .unwrap();

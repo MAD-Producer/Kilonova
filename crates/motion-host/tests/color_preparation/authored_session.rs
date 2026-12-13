@@ -108,6 +108,24 @@ fn qualify() {
     let (mut renderer, target, images, pixels) = motion_host::session::with_session(id, |s| {
         assert_eq!(serde_json::to_value(s.engine.project()).unwrap(), original);
         assert!(s.color_programs().is_some());
+        let state = s.snapshot()?;
+        let colors = &state["capabilities"]["color_management"];
+        assert!(colors["native_target"].is_string());
+        assert_eq!(colors["working_precision"], "float32");
+        assert_eq!(
+            colors["prepared"]["config_key"],
+            serde_json::json!(reference.configs[0].selection.config_key)
+        );
+        assert_eq!(
+            colors["prepared"]["ocio_version"],
+            serde_json::json!(reference.configs[0].manifest.ocio_version)
+        );
+        assert_eq!(
+            colors.get("display_surface"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(colors["hdr_display"], false);
+        assert_eq!(colors["high_bit_depth_video_decode"], false);
         let contract = s.scene.color_contract().unwrap();
         let mut renderer = pollster::block_on(Renderer::headless_with_working_precision(
             ChannelPrecision::Float32,
@@ -221,6 +239,7 @@ fn qualify() {
         );
         assert_eq!(s.engine.history_diagnostics(), history);
         assert_eq!(s.document_generation, generation);
+        assert_eq!(&s.snapshot()?["capabilities"]["color_management"], colors);
         assert_eq!(s.scene.frame, sampled);
         let error = s
             .replace_project(
@@ -251,6 +270,11 @@ fn qualify() {
         .unwrap();
         assert!(s.color_programs().is_none());
         assert_eq!(s.scene.color_contract(), None);
+        let cleared = s.snapshot()?;
+        let cleared = &cleared["capabilities"]["color_management"];
+        assert_eq!(cleared.get("prepared"), Some(&serde_json::Value::Null));
+        assert_eq!(cleared["working_precision"], "float32");
+        assert_eq!(cleared["hdr_display"], false);
         let history = s.engine.history_diagnostics();
         let before_project = serde_json::to_value(s.engine.project()).unwrap();
         assert!(s

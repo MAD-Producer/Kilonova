@@ -288,6 +288,22 @@ type PathBufOwned = std::path::PathBuf;
 mod tests {
     use super::*;
     #[test]
+    fn target_declaration_matches_desktop_bundles_and_excludes_mobile() {
+        for (os, arch, expected) in [
+            ("windows", "x86_64", Some("windows-x86_64")),
+            ("linux", "x86_64", Some("linux-x86_64")),
+            ("macos", "x86_64", Some("macos-x86_64")),
+            ("macos", "aarch64", Some("macos-arm64")),
+            ("android", "aarch64", None),
+            ("android", "x86_64", None),
+            ("ios", "aarch64", None),
+            ("windows", "aarch64", None),
+            ("linux", "aarch64", None),
+        ] {
+            assert_eq!(runtime_target(os, arch), expected, "{os}/{arch}");
+        }
+    }
+    #[test]
     fn actual_loader_failure_keeps_the_library_path_and_original_cause() {
         use std::error::Error as _;
         let directory = tempfile::tempdir().unwrap();
@@ -392,7 +408,23 @@ mod tests {
     }
 }
 
+fn runtime_target(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("windows", "x86_64") => Some("windows-x86_64"),
+        ("linux", "x86_64") => Some("linux-x86_64"),
+        ("macos", "x86_64") => Some("macos-x86_64"),
+        ("macos", "aarch64") => Some("macos-arm64"),
+        _ => None,
+    }
+}
+
 impl NativeColorRuntime {
+    /// Compiled bundle target only. This does not probe files or imply that
+    /// the host supplies a manifest, a verified program, or a display surface.
+    pub fn bundle_target() -> Option<&'static str> {
+        runtime_target(std::env::consts::OS, std::env::consts::ARCH)
+    }
+
     /// Load only a caller-selected content-verified prefix. There is no PATH,
     /// Python, environment-config or installed-library fallback.
     pub fn load(manifest: &Path) -> Result<Self> {
@@ -405,13 +437,8 @@ impl NativeColorRuntime {
         let value: serde_json::Value = serde_json::from_slice(&read(&path, 65536)?)?;
         let lock: serde_json::Value =
             serde_json::from_slice(include_bytes!("../../../tools/ocio_sources.json"))?;
-        let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("windows", "x86_64") => "windows-x86_64",
-            ("linux", "x86_64") => "linux-x86_64",
-            ("macos", "x86_64") => "macos-x86_64",
-            ("macos", "aarch64") => "macos-arm64",
-            _ => return Err(Error::Admission("unsupported native platform")),
-        };
+        let platform =
+            Self::bundle_target().ok_or(Error::Admission("unsupported native platform"))?;
         let components: Vec<_> = lock["components"]
             .as_array()
             .ok_or(Error::Admission("invalid compiled source lock"))?

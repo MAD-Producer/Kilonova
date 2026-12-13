@@ -1,6 +1,7 @@
 use motion_core::{color_management::ProjectColorError, Command, Project};
 use motion_host::{Platform, Session, SurfaceTarget, VideoDecoder, VideoQuery};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{path::Path, sync::Arc};
 #[path = "../../motion-core/tests/support/color_project.rs"]
 mod fixture;
@@ -8,7 +9,8 @@ mod fixture;
 #[test]
 fn managed_session_and_edits_refuse_unprepared_runtime_without_partial_commit() {
     let root = tempfile::tempdir().unwrap();
-    let error = Session::new(fixture::project(), root.path().into(), Arc::new(NoIo))
+    let platform = Arc::new(NoIo::default());
+    let error = Session::new(fixture::project(), root.path().into(), platform.clone())
         .err()
         .unwrap();
     assert!(matches!(
@@ -20,7 +22,7 @@ fn managed_session_and_edits_refuse_unprepared_runtime_without_partial_commit() 
         ))
     ));
     let initial = Project::new(64, 64, 30, 120).unwrap();
-    let mut session = Session::new(initial.clone(), root.path().into(), Arc::new(NoIo)).unwrap();
+    let mut session = Session::new(initial.clone(), root.path().into(), platform.clone()).unwrap();
     let history = session.engine.history_diagnostics();
     let error = session
         .apply_command_batch(vec![
@@ -44,8 +46,28 @@ fn managed_session_and_edits_refuse_unprepared_runtime_without_partial_commit() 
     assert_eq!(session.engine.snapshot(), initial);
     assert_eq!(session.engine.history_diagnostics(), history);
     assert_eq!(session.engine.revision(), 0);
+    let queries = platform.manifest_queries.load(Ordering::Relaxed);
+    assert!(queries > 0);
     let snapshot = session.snapshot().unwrap();
     assert_eq!(snapshot["project"], serde_json::to_value(&initial).unwrap());
+    let colors = &snapshot["capabilities"]["color_management"];
+    assert_eq!(colors["protocol"], 1);
+    assert_eq!(colors["unprepared_ocio"], "reject");
+    assert_eq!(colors.get("prepared"), Some(&Value::Null));
+    assert_eq!(colors.get("display_surface"), Some(&Value::Null));
+    assert_eq!(
+        colors["working_precision"],
+        json!(initial.working_precision)
+    );
+    assert_eq!(colors["hdr_display"], false);
+    assert_eq!(colors["os_display_profile"], false);
+    assert_eq!(colors["high_bit_depth_video_decode"], false);
+    assert_eq!(colors["managed_video_input"], false);
+    let view = session
+        .snapshot_for_view(motion_render::ViewCamera::Composition)
+        .unwrap();
+    assert_eq!(&view["capabilities"]["color_management"], colors);
+    assert_eq!(platform.manifest_queries.load(Ordering::Relaxed), queries);
     session
         .apply_command_batch(vec![Command::SetColor {
             object: 0,
@@ -81,8 +103,15 @@ fn existing_scene_refuses_managed_resampling_before_mutating_frame_or_layers() {
         .unwrap();
 }
 
-struct NoIo;
+#[derive(Default)]
+struct NoIo {
+    manifest_queries: AtomicUsize,
+}
 impl Platform for NoIo {
+    fn color_runtime_manifest(&self) -> motion_host::Result<Option<std::path::PathBuf>> {
+        self.manifest_queries.fetch_add(1, Ordering::Relaxed);
+        Ok(None)
+    }
     fn name(&self) -> &'static str {
         "color-contract-no-io"
     }
