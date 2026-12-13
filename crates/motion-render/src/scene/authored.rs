@@ -101,14 +101,22 @@ impl AuthoredSceneFrame {
     /// The complete color and source contracts remain attached; no expression,
     /// native color processor, decoder or file provider is run again.
     pub fn fork_view(&self, view: ViewCamera<'_>) -> Result<Self> {
+        let scene = self
+            .scene
+            .fork_view(view)
+            .map_err(|source| AuthoredSceneError::Model {
+                phase: "view",
+                source,
+            })?;
+        self.with_view(scene, view)
+    }
+    fn with_view(&self, scene: Scene, view: ViewCamera<'_>) -> Result<Self> {
+        admit_camera_sample(&scene, "view", || match view {
+            ViewCamera::Camera(id) => Some(id),
+            _ => None,
+        })?;
         Ok(Self {
-            scene: self
-                .scene
-                .fork_view(view)
-                .map_err(|source| AuthoredSceneError::Model {
-                    phase: "view",
-                    source,
-                })?,
+            scene,
             contract: self.contract,
             assets: self.assets.clone(),
         })
@@ -116,22 +124,18 @@ impl AuthoredSceneFrame {
     /// A complete one-, two- or four-cell group. Invalid cameras reject the
     /// group rather than exposing partially prepared or unmanaged contexts.
     pub fn fork_views(&self, views: &[ViewCamera<'_>]) -> Result<Vec<Self>> {
-        self.scene
+        let scenes = self
+            .scene
             .fork_views(views)
-            .map(|scenes| {
-                scenes
-                    .into_iter()
-                    .map(|scene| Self {
-                        scene,
-                        contract: self.contract,
-                        assets: self.assets.clone(),
-                    })
-                    .collect()
-            })
             .map_err(|source| AuthoredSceneError::Model {
                 phase: "view_group",
                 source,
-            })
+            })?;
+        scenes
+            .into_iter()
+            .zip(views)
+            .map(|(scene, &view)| self.with_view(scene, view))
+            .collect()
     }
     pub(crate) fn source(&self, id: u64) -> Option<&motion_model::Asset> {
         self.assets.iter().find(|asset| asset.id == id)
@@ -337,13 +341,9 @@ impl AuthoredSceneSampler {
                 phase: "sample",
                 source,
             })?;
-        if self.spare.has_native_lens() || self.spare.has_native_depth_of_field() {
-            return Err(refuse(
-                "sample",
-                None,
-                "native camera raster consumers require managed color integration",
-            ));
-        }
+        admit_camera_sample(&self.spare, "sample", || {
+            evaluated.active_camera_layer(frame).map(|layer| layer.id)
+        })?;
         self.spare.background = transform(
             &self.native,
             self.input_range,
@@ -421,6 +421,32 @@ impl motion_model::FrameEvaluator for AlreadyEvaluated {
     }
 }
 
+fn admit_camera_sample(
+    scene: &Scene,
+    phase: &'static str,
+    object: impl FnOnce() -> Option<u64>,
+) -> Result<()> {
+    if scene.has_native_lens() || scene.has_native_depth_of_field() {
+        return Err(refuse(
+            phase,
+            object(),
+            "native camera raster consumers require managed color integration",
+        ));
+    }
+    Ok(())
+}
+
+fn admit_camera(camera: &motion_model::Camera, object: Option<u64>) -> Result<()> {
+    if camera.imported.is_some() || camera.tracking.is_some() {
+        return Err(refuse(
+            "admission",
+            object,
+            "source camera rendering requires managed color integration",
+        ));
+    }
+    Ok(())
+}
+
 fn admit(project: &Project) -> Result<()> {
     if project.working_precision != ChannelPrecision::Float32
         || project.width == 0
@@ -433,20 +459,32 @@ fn admit(project: &Project) -> Result<()> {
             "authored composition requires valid Float32 project dimensions and layer capacity",
         ));
     }
-    if project.camera.imported.is_some() || project.camera.tracking.is_some() {
-        return Err(refuse(
-            "admission",
-            None,
-            "source camera rendering requires managed color integration",
-        ));
-    }
+    admit_camera(&project.camera, None)?;
     for layer in &project.layers {
+        if let Some(camera) = layer.camera_data() {
+            admit_camera(camera, Some(layer.id))?;
+        }
+        // Only a placed calibration replaces the geometric plane in sample_inner.
+        // Never publish it as a flat image while depth binding is unavailable.
+        if layer.three_d
+            && layer
+                .depth_calibration
+                .as_ref()
+                .is_some_and(|c| c.reference().is_some())
+        {
+            return Err(refuse(
+                "admission",
+                Some(layer.id),
+                "calibrated depth surfaces require managed color integration",
+            ));
+        }
         if !matches!(
             layer.content,
             Content::Solid { .. }
                 | Content::Image { .. }
                 | Content::Vector { .. }
                 | Content::Null
+                | Content::Camera { .. }
                 | Content::Audio { .. }
         ) || !layer.effects.is_empty()
             || layer.track_matte.is_some()

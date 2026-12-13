@@ -79,8 +79,7 @@ fn typed_view_forks_and_bounded_previews_preserve_original_colors_without_resamp
         let mut observer = Observer::new(64, 64);
         observer.zoom(2.).unwrap();
         observer.pan(4., 3., 64, 64).unwrap();
-        // The present admission is 2D. Distinct root camera contexts must keep
-        // 2D paint/geometry unchanged; this does not claim 3D route qualification.
+        // These 2D layers must keep their paint and geometry in every view.
         let cameras = [
             ViewCamera::Composition,
             ViewCamera::Observer(&observer),

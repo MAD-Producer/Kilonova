@@ -20,6 +20,8 @@ mod output;
 mod origin;
 #[path = "native_masks.rs"]
 mod masks;
+#[path = "native_spatial.rs"]
+mod spatial;
 #[cfg(target_os = "windows")]
 #[path = "native_window.rs"]
 mod window;
@@ -60,15 +62,13 @@ fn project(root: &std::path::Path) -> motion_core::Project {
     let mut p = motion_core::Project::new(64, 64, 30, 120).unwrap();
     p.working_precision = ChannelPrecision::Float32;
     p.color_management = fixture::managed(settings);
-    let mut layer = motion_core::Layer::solid(
+    p.layers.push(motion_core::Layer::solid(
         1,
-        "unsupported authored consumer",
+        "managed solid",
         [64.; 2],
         [32., 32., 0.],
         [1.; 4],
-    );
-    layer.blend.space = motion_core::compositing::BlendSpace::Srgb;
-    p.layers.push(layer);
+    ));
     p.validate().unwrap();
     let resource = &p.color_management.resources().unwrap()[0];
     let path = root.join(&resource.path);
@@ -85,7 +85,10 @@ fn unsupported_authored_consumer_reaches_default_channels_without_partial_public
     if let Some(root) = std::env::var_os(CHILD) {
         let root = PathBuf::from(root);
         let _logger = crate::logging::init(root.join("logs")).unwrap();
-        let p = project(&root);
+        let healthy = project(&root);
+        let mut p = healthy.clone();
+        p.layers[0].blend.space = motion_core::compositing::BlendSpace::Srgb;
+        p.validate().unwrap();
         let before = serde_json::to_value(&p).unwrap();
         let runtime = PathBuf::from(
             std::env::var_os("MOTION_TEST_OCIO_RUNTIME").expect("explicit native runtime"),
@@ -119,6 +122,7 @@ fn unsupported_authored_consumer_reaches_default_channels_without_partial_public
         .unwrap()
         .is_none());
         assert!(!observation.running());
+        spatial::check_consumers(healthy, &root, &runtime);
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -161,6 +165,7 @@ fn unsupported_authored_consumer_reaches_default_channels_without_partial_public
         fs::write(directory.join("child.stderr"), &stderr).unwrap();
     }
     assert!(status.success(), "{status}\n{stdout}\n{stderr}");
+    spatial::check_channels(&file, &stderr, &stdout);
     let start = "color preparation request=8801 operation=prepare_project_colors phase=start";
     let valid = |file: &str, stderr: &str, stdout: &str| {
         let errors: Vec<_> = file

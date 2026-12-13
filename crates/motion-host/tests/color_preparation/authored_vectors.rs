@@ -405,6 +405,32 @@ fn mixed_images_and_vectors_share_input_budget_before_the_first_raster() {
             }
             let actual = read(&renderer, &target)[32 * 64 + 32];
             assert!(close(actual, expected), "mixed paints grouped={grouped} constrained={constrained} actual={actual:?} expected={expected:?}");
+
+            // Move the image away by one camera distance. Its footprint halves.
+            // Reverse document order so only spatial sorting puts the vector on top.
+            let mut spatial = p.clone();
+            spatial.layers[0].three_d = true;
+            spatial.layers[0].transform.position.value[2] = -p.camera.position.value[2];
+            spatial.layers[1].three_d = true;
+            spatial.layers.swap(0, 1);
+            spatial.validate().unwrap();
+            let frame = prepared
+                .authored
+                .sample(&spatial, 0., &ExpressionEvaluator)
+                .unwrap();
+            renderer
+                .draw_authored_scene_with_images(frame, &target, &images)
+                .unwrap();
+            let pixels = read(&renderer, &target);
+            for (x, y, color) in [
+                (8, 32, [0.; 4]),
+                (20, 32, case.expected[3]),
+                (32, 12, premult(case.expected[4], AlphaMode::Straight)),
+                (32, 32, expected),
+            ] {
+                let actual = pixels[y * 64 + x];
+                assert!(close(actual, color), "spatial grouped={grouped} constrained={constrained} ({x},{y}) actual={actual:?} expected={color:?}");
+            }
         }
     }
 }

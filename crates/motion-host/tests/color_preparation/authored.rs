@@ -258,21 +258,6 @@ fn native_authored_composites_fractional_opacity_and_refuses_stale_consumers_bef
             .unwrap()
             .unwrap();
     let mut renderer = renderer();
-    let mut spatial = p.clone();
-    spatial.layers[0].three_d = true;
-    let spatial_frame = prepared
-        .authored
-        .sample(&spatial, 5.5, &ExpressionEvaluator)
-        .unwrap();
-    let spatial_target = renderer
-        .color_image_target(64, 64, spatial_frame.contract())
-        .unwrap();
-    renderer
-        .draw_authored_scene(spatial_frame, &spatial_target)
-        .unwrap();
-    assert!(read(&renderer, &spatial_target)
-        .iter()
-        .any(|pixel| pixel[3] > 0.));
     let frame = prepared
         .authored
         .sample(&p, 5.5, &ExpressionEvaluator)
@@ -385,6 +370,7 @@ fn native_authored_composites_fractional_opacity_and_refuses_stale_consumers_bef
         "failed samples must not publish or silently choose another frame"
     );
     assert_eq!(serde_json::to_value(&p).unwrap(), before);
+    check_projected_plane(&p, &mut prepared.authored, &mut renderer, back, expected);
     assert!(prep::prepare_native_authored_project(
         &unsupported,
         root.path(),
@@ -403,6 +389,56 @@ fn native_authored_composites_fractional_opacity_and_refuses_stale_consumers_bef
     .unwrap()
     .is_none());
     assert!(!observation.running());
+}
+
+fn check_projected_plane(
+    project: &Project,
+    sampler: &mut motion_render::AuthoredSceneSampler,
+    renderer: &mut Renderer,
+    background: [f32; 4],
+    composite: [f32; 4],
+) {
+    use motion_render::ViewCamera;
+    let mut p = project.clone();
+    p.layers[0].three_d = true;
+    p.camera.created = true;
+    let mut camera_layer = Layer::camera(2, "double distance", 64, 64);
+    let motion_core::Content::Camera { camera } = &mut camera_layer.content else {
+        unreachable!()
+    };
+    camera.position.value[2] *= 2.;
+    p.layers.push(camera_layer);
+    p.validate().unwrap();
+
+    // At twice the distance a face-on 64x64 plane covers exactly the central
+    // 32x32 pixels. The original camera still covers the entire composition.
+    // This oracle uses neither the sampled matrices nor the renderer's bounds.
+    let frame = sampler.sample(&p, 5.5, &ExpressionEvaluator).unwrap();
+    let views = frame
+        .fork_views(&[ViewCamera::Camera(0), ViewCamera::Camera(2)])
+        .unwrap();
+    let target = renderer
+        .color_image_target(64, 64, frame.contract())
+        .unwrap();
+    assert!(!close(background, composite));
+    for (view, inset) in [(frame, 16), (&views[0], 0), (&views[1], 16)] {
+        renderer.draw_authored_scene(view, &target).unwrap();
+        let pixels = read(renderer, &target);
+        assert_eq!(pixels.len(), 64 * 64);
+        for (index, pixel) in pixels.into_iter().enumerate() {
+            let (x, y) = (index % 64, index / 64);
+            let bounds = inset..64 - inset;
+            let expected = if bounds.contains(&x) && bounds.contains(&y) {
+                composite
+            } else {
+                background
+            };
+            assert!(
+                close(pixel, expected),
+                "inset={inset} ({x},{y}) actual={pixel:?} expected={expected:?}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -12,7 +12,6 @@ fn managed_composition_worker_keeps_original_causes_and_default_error_channels()
         let _logger = crate::logging::init(root.join("logs")).unwrap();
         let active = root.join("library/default");
         let mut managed = project(&active);
-        managed.layers[0].three_d = false;
         let main = managed.composition_id.clone();
         let mut target = motion_core::Composition {
             id: "comp-target".into(),
@@ -29,11 +28,11 @@ fn managed_composition_worker_keeps_original_causes_and_default_error_channels()
             expressions: vec![],
         };
         managed.compositions.push(target.clone());
-        target.id = "comp-unsupported".into();
-        target.layers[0].blend.space = motion_core::compositing::BlendSpace::Srgb;
-        managed.compositions.push(target.clone());
+        let mut unsupported = target.clone();
+        unsupported.id = "comp-unsupported".into();
+        unsupported.layers[0].blend.space = motion_core::compositing::BlendSpace::Srgb;
+        managed.compositions.push(unsupported);
         target.id = "comp-expression".into();
-        target.layers[0].three_d = false;
         target.expressions.push(motion_core::PropertyExpression {
             target: motion_core::ExpressionTarget::Property {
                 object: 1,
