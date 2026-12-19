@@ -467,6 +467,13 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
             vec![("a", ValueType::Float), ("b", ValueType::Float)],
             vec![("value", ValueType::Bool)],
         ),
+        NodeOp::Timeline { channels, keys, .. } => {
+            crate::timeline::validate(&node.id, channels, keys)?;
+            let mut outputs: Vec<_> = channels.iter().zip(crate::timeline::PORTS)
+                .map(|(channel, name)| (name, channel.value_type)).collect();
+            outputs.extend([("segment", ValueType::Float), ("progress", ValueType::Float), ("event", ValueType::Bool)]);
+            (vec![("time", ValueType::Float)], outputs)
+        }
         NodeOp::SwitchTime => (
             vec![
                 ("time", ValueType::Float),
@@ -988,7 +995,9 @@ fn validate_root(
             // Structural, value, edge and cycle validation above still covers them.
             if let Some(source) = incoming.get(&PortRef::new(&id, port)) {
                 pending.push(source.node.clone());
-            } else if !nodes[&id].input_defaults.contains_key(port) {
+            } else if !nodes[&id].input_defaults.contains_key(port)
+                && !matches!((&nodes[&id].operation, port.as_str()), (NodeOp::Timeline { .. }, "time"))
+            {
                 return Err(Error::invalid(
                     ErrorCode::MissingInput,
                     Some(&id),
@@ -2110,6 +2119,22 @@ impl<'a> Builder<'a> {
                     None,
                     false,
                 );
+            }
+            Timeline { unit, channels, keys } => {
+                let time = if self.incoming.contains_key(&PortRef::new(&node.id, "time"))
+                    || node.input_defaults.contains_key("time")
+                {
+                    input("time").expr
+                } else {
+                    match unit {
+                        TimelineUnit::Frames => "fx.clock.y".into(),
+                        TimelineUnit::Seconds => "fx.clock.x".into(),
+                    }
+                };
+                let tag = format!("ngtl{}_", self.values);
+                for (port, ty, expr) in crate::timeline::emit(&mut self.code, &tag, &time, *unit, channels, keys) {
+                    self.put(node, port, ty, expr, None, false);
+                }
             }
             SwitchTime => self.put(
                 node,

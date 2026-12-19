@@ -130,6 +130,7 @@ fn semantic(
             NodeOp::Tile | NodeOp::PolarRepeat | NodeOp::IndexContext if id == "count" => Count,
             NodeOp::IndexContext if id == "progress" => Scalar,
             NodeOp::GlyphAt { .. } if id == "count" => Count,
+            NodeOp::Timeline { .. } if id == "segment" => Index,
             NodeOp::Stagger if id == "time" => Seconds,
             NodeOp::Parameter { parameter } => {
                 let units = parameters
@@ -173,6 +174,8 @@ fn semantic(
         (NodeOp::IndexContext, "index") | (NodeOp::Random | NodeOp::Stagger, "index") => Index,
         (NodeOp::IndexContext, "count") => Count,
         (NodeOp::Random, "seed") => Count,
+        (NodeOp::Timeline { unit: TimelineUnit::Frames, .. }, "time") => Frame,
+        (NodeOp::Timeline { unit: TimelineUnit::Seconds, .. }, "time") => Seconds,
         (NodeOp::Stagger, "time" | "delay") | (NodeOp::SwitchTime, "time" | "switch_time") => Seconds,
         (NodeOp::Oscillator { .. }, "time") => Seconds,
         (NodeOp::Oscillator { .. }, "phase")
@@ -319,6 +322,16 @@ pub(crate) fn check_specs(
 
 type Help = (&'static str, &'static str, &'static str, &'static str);
 fn help(op: &NodeOp, id: &str, output: bool, semantic: PortSemantic) -> Help {
+    if let NodeOp::Timeline { unit, .. } = op {
+        return match (id, unit) {
+            ("time", TimelineUnit::Frames) => ("帧号", "Frame", "留空时读取当前帧号，连接后使用输入的帧号。", "Defaults to the current frame when disconnected."),
+            ("time", TimelineUnit::Seconds) => ("时间", "Time", "留空时读取当前秒数，连接后使用输入的秒数。", "Defaults to the current time in seconds when disconnected."),
+            ("segment", _) => ("段序号", "Segment", "当前关键点序号，从 0 开始。", "Zero-based index of the current key."),
+            ("progress", _) => ("段内进度", "Progress", "当前段的线性进度，首点前为 0，末点起为 1。", "Linear segment progress clamped to zero before the first key and one at and after the last."),
+            ("event", _) => ("事件沿", "Event", "到达关键点时开启一帧，按输入时间求值。", "Active for one frame at each key, evaluated in the input time domain."),
+            _ => ("通道", "Channel", "按此列的插值方式读取关键点表。", "Channel value evaluated using this column's interpolation."),
+        };
+    }
     if matches!(op, NodeOp::UvMapping) {
         return match (output, id) {
             (false, "coordinate") => ("采样 UV", "Sample UV", "归一化采样坐标，X 向右、Y 向下；必须显式连接。", "Normalized sample coordinates, X right and Y down; connect explicitly."),
@@ -629,6 +642,7 @@ pub fn node_description(operation: &NodeOp) -> (&'static str, &'static str) {
         NodeOp::Oscillator { .. } => ("按选择的波形、频率和相位计算时间函数；结果由当前时间决定，不依赖帧顺序。","Evaluates the selected waveform from time, frequency and phase; independent of frame evaluation order."),
         NodeOp::Falloff { .. } => ("将有符号像素距离映射到 0..1，可选线性、平滑或阶跃模式，并支持反向范围。","Maps signed pixel distance to 0..1 with linear, smooth or step response and reversible ranges."),
         NodeOp::Compare { .. } => ("按选择的比较关系比较两个 Float，输出 Bool 供 Select 等条件节点使用。","Compares two Floats using the selected relation and outputs Bool for conditional nodes such as Select."),
+        NodeOp::Timeline { .. } => ("按帧号或秒数查询最多 8 列的关键点表，每列可独立设置插值。时间留空时自动跟随播放。","Sample up to eight named channels by frame or second, each with its own interpolation. An unconnected clock follows playback."),
         NodeOp::SwitchTime => ("在指定秒数前后切换两个 Float 输入；比较当前求值时间，不依赖先前帧。","Switches between two Float inputs at a specified time, without depending on previously evaluated frames."),
         NodeOp::SdfCircle => ("在像素坐标中计算圆的有符号距离：内侧负、边界零、外侧正。","Computes a circle's signed distance in pixel coordinates: negative inside, zero at the boundary, positive outside."),
         NodeOp::SdfArc => ("计算有宽度的有限圆弧距离；角度以度表示，正向跨越 360 度，整圆可用 360 度范围；相同起止角度表示单点弧。","Computes the signed distance to a stroked finite arc; angles use degrees and clockwise sweeps, with a 360-degree sweep producing a full ring and equal angles a point arc."),
