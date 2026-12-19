@@ -14,6 +14,10 @@ pub enum PortSemantic {
     Color,
     Seconds,
     Frame,
+    Angle,
+    Index,
+    CellIndex,
+    Count,
     Scalar,
     Vector,
     Bool,
@@ -29,6 +33,10 @@ impl PortSemantic {
             Self::Color => ("颜色", "Color"),
             Self::Seconds => ("秒", "Seconds"),
             Self::Frame => ("帧（含小数）", "Frames · fractional"),
+            Self::Angle => ("角度（度）", "Angle · degrees"),
+            Self::Index => ("重复单元序号", "Repeat index"),
+            Self::CellIndex => ("网格单元坐标", "Grid cell coordinate"),
+            Self::Count => ("数量", "Count"),
             Self::Scalar => ("普通标量（单位未声明）", "Scalar · unspecified units"),
             Self::Vector => ("普通向量（单位未声明）", "Vector · unspecified units"),
             Self::Bool => ("开关", "Boolean"),
@@ -107,11 +115,22 @@ fn semantic(
     use PortSemantic::*;
     if output {
         return match op {
-            NodeOp::Position => PositionPixels,
+            NodeOp::Position | NodeOp::Transform2D => PositionPixels,
+            NodeOp::Atan2 if id == "angle" => Angle,
+            NodeOp::Project3D if id == "position" => PositionPixels,
+            NodeOp::Project3D if id == "depth" => SizePixels,
             NodeOp::Uv | NodeOp::UvMapping => Uv,
             NodeOp::Resolution => SizePixels,
             NodeOp::Time => Seconds,
             NodeOp::FrameIndex => Frame,
+            NodeOp::Mirror | NodeOp::PolarRepeat if id == "coordinate" => Vector,
+            NodeOp::Tile if id == "coordinate" => PositionPixels,
+            NodeOp::Tile | NodeOp::IndexContext if id == "cell" => CellIndex,
+            NodeOp::Tile | NodeOp::PolarRepeat | NodeOp::IndexContext if id == "index" => Index,
+            NodeOp::Tile | NodeOp::PolarRepeat | NodeOp::IndexContext if id == "count" => Count,
+            NodeOp::IndexContext if id == "progress" => Scalar,
+            NodeOp::GlyphAt { .. } if id == "count" => Count,
+            NodeOp::Stagger if id == "time" => Seconds,
             NodeOp::Parameter { parameter } => {
                 let units = parameters
                     .iter()
@@ -122,6 +141,11 @@ fn semantic(
                     (ValueType::Float | ValueType::Vec2 | ValueType::Vec3, "px") => SizePixels,
                     (ValueType::Float, "s" | "seconds") => Seconds,
                     (ValueType::Float, "frame" | "frames") => Frame,
+                    (ValueType::Float, "deg") => Angle,
+                    (ValueType::Float, "index") => Index,
+                    (ValueType::Vec2, "cell") => CellIndex,
+                    (ValueType::Vec2, "position_px") => PositionPixels,
+                    (ValueType::Float, "count") | (ValueType::Vec2, "count") => Count,
                     _ => generic(value_type),
                 }
             }
@@ -131,8 +155,36 @@ fn semantic(
     }
     match (op, id) {
         (NodeOp::UvMapping, "coordinate" | "translation" | "pivot") => Uv,
+        (NodeOp::UvMapping, "rotation") => Angle,
         (NodeOp::Gradient { .. }, "coordinate" | "start" | "end") => Uv,
         (NodeOp::Noise { .. }, "coordinate" | "offset") => Uv,
+        (NodeOp::Transform2D, "position" | "pivot") | (NodeOp::Project3D, "center") => PositionPixels,
+        (NodeOp::Transform2D, "translation") | (NodeOp::Project3D, "zoom") | (NodeOp::SdfGlow, "radius") => SizePixels,
+        (NodeOp::Transform2D, "rotation") => Angle,
+        (NodeOp::Mirror | NodeOp::PolarRepeat, "coordinate" | "pivot" | "center") => Vector,
+        (NodeOp::Tile, "coordinate") => PositionPixels,
+        (NodeOp::PolarRepeat, "segments") | (NodeOp::Tile | NodeOp::IndexContext, "grid_count") => Count,
+        (NodeOp::Text { .. } | NodeOp::GlyphAt { .. }, "position" | "center") => PositionPixels,
+        (NodeOp::Text { .. } | NodeOp::GlyphAt { .. }, "size") => SizePixels,
+        (NodeOp::GlyphAt { index_mode: GlyphIndexMode::Normalized, .. }, "index") => Scalar,
+        (NodeOp::GlyphAt { .. }, "index") => Index,
+        (NodeOp::IndexContext, "cell") => CellIndex,
+        (NodeOp::IndexContext, "position") => PositionPixels,
+        (NodeOp::IndexContext, "index") | (NodeOp::Random | NodeOp::Stagger, "index") => Index,
+        (NodeOp::IndexContext, "count") => Count,
+        (NodeOp::Random, "seed") => Count,
+        (NodeOp::Stagger, "time" | "delay") | (NodeOp::SwitchTime, "time" | "switch_time") => Seconds,
+        (NodeOp::Oscillator { .. }, "time") => Seconds,
+        (NodeOp::Oscillator { .. }, "phase")
+        | (NodeOp::PolarRepeat, "rotation")
+        | (NodeOp::SdfArc, "start_angle" | "end_angle")
+        | (NodeOp::SdfTriangle | NodeOp::SdfPolygon, "rotation") => Angle,
+        (NodeOp::Oscillator { .. }, "frequency") => Scalar,
+        (NodeOp::Falloff { .. }, "distance") => DistancePixels,
+        (NodeOp::Falloff { .. }, "start" | "end")
+        | (NodeOp::SdfArc, "radius" | "width")
+        | (NodeOp::SdfTriangle | NodeOp::SdfPolygon, "radius") => SizePixels,
+        (NodeOp::SdfPolygon, "sides") => Count,
         (
             NodeOp::SampleImage {
                 coordinates: SampleCoordinates::Pixels,
@@ -145,7 +197,7 @@ fn semantic(
             },
             "coordinate",
         ) => Uv,
-        (NodeOp::SdfCircle | NodeOp::SdfRoundedRectangle, "position" | "center") => PositionPixels,
+        (NodeOp::SdfCircle | NodeOp::SdfArc | NodeOp::SdfTriangle | NodeOp::SdfPolygon | NodeOp::SdfRoundedRectangle, "position" | "center") => PositionPixels,
         (NodeOp::SdfLine | NodeOp::SdfCapsule, "position" | "a" | "b") => PositionPixels,
         (NodeOp::SdfCircle | NodeOp::SdfRoundedRectangle | NodeOp::SdfCapsule, "radius") => {
             SizePixels
@@ -163,16 +215,22 @@ fn semantic(
 pub fn port_semantics_compatible(source: PortSemantic, target: PortSemantic) -> bool {
     use PortSemantic::*;
     if source == Scalar {
-        return matches!(target, Scalar | SizePixels | Seconds | Frame);
+        return matches!(target, Scalar | SizePixels | Seconds | Frame | Angle | Index | Count);
     }
     if target == Scalar {
-        return matches!(source, Scalar | SizePixels | Seconds | Frame);
+        return matches!(source, Scalar | SizePixels | Seconds | Frame | Angle | Index | Count);
     }
     if source == Vector {
-        return matches!(target, Vector | PositionPixels | Uv | SizePixels);
+        return matches!(target, Vector | PositionPixels | Uv | SizePixels | CellIndex | Count);
     }
     if target == Vector {
-        return matches!(source, Vector | PositionPixels | Uv | SizePixels);
+        return matches!(source, Vector | PositionPixels | Uv | SizePixels | CellIndex | Count);
+    }
+    if source == CellIndex || target == CellIndex {
+        return source == target;
+    }
+    if matches!(source, Angle | Index | Count) || matches!(target, Angle | Index | Count) {
+        return source == target;
     }
     source == target
         || matches!(
@@ -302,6 +360,46 @@ fn help(op: &NodeOp, id: &str, output: bool, semantic: PortSemantic) -> Help {
         };
     }
     if output {
+        let specific = match (op, id) {
+            (NodeOp::Transform2D, "position") => Some(("局部位置","Local position","用于采样或距离场计算的局部像素坐标。","Local pixel position for sampling or distance evaluation.")),
+            (NodeOp::Atan2,"angle") => Some(("角度","Degrees","从正 X 轴起算的角度，可连接旋转。","Angle in degrees from positive X.")),
+            (NodeOp::Atan2,"radians") => Some(("弧度","Radians","从负 π 到正 π 的方向角。","Angle in radians between negative and positive pi.")),
+            (NodeOp::Project3D,"position") => Some(("投影位置","Projected position","投影平面上的像素坐标。","Position on the projection plane in pixels.")),
+            (NodeOp::Project3D,"depth") => Some(("视深","Depth","沿摄影机前方的有符号距离。","Signed depth along the camera forward vector.")),
+            (NodeOp::Project3D,"visible") => Some(("画幅内","In frame","在镜头前方且位于画幅内。","True for points in front of the camera within the frame.")),
+            (NodeOp::Transform3D,"position") => Some(("三维位置","3D position","变换后的三维点。","Transformed three-dimensional point.")),
+            (NodeOp::SplitVec2 | NodeOp::SplitVec3,"x") => Some(("X","X","向量的第一分量。","First component.")),
+            (NodeOp::SplitVec2 | NodeOp::SplitVec3,"y") => Some(("Y","Y","向量的第二分量。","Second component.")),
+            (NodeOp::SplitVec3,"z") => Some(("Z","Z","向量的第三分量。","Third component.")),
+            (NodeOp::Text { .. } | NodeOp::GlyphAt { .. }, "coverage") => Some(("覆盖率", "Coverage", "字形内部为 1，外部为 0，边缘抗锯齿。", "Antialiased glyph mask from zero to one.")),
+            (NodeOp::GlyphAt { .. }, "count") => Some(("字符数", "Count", "按 Unicode 标量计数，保留重复字符和空格。", "Unicode scalar count including duplicates and spaces.")),
+            (NodeOp::SdfGlow,"coverage") => Some(("发光遮罩","Glow mask","从内部到外缘逐渐衰减的覆盖率。","Coverage decreasing from the shape to the outside.")),
+            (NodeOp::Random,"value_b") => Some(("随机 B","Random B","第二路稳定随机值。","Second stable random channel.")),
+            (NodeOp::Random,"value_c") => Some(("随机 C","Random C","第三路稳定随机值。","Third stable random channel.")),
+            (NodeOp::Random,"value_d") => Some(("随机 D","Random D","第四路稳定随机值。","Fourth stable random channel.")),
+            (NodeOp::Mirror, "coordinate") => Some(("折叠坐标", "Folded coordinate", "按启用的镜像轴折叠后的坐标；与输入使用相同坐标系。", "Coordinate folded across enabled mirror axes in the same space as the input.")),
+            (NodeOp::PolarRepeat, "coordinate") => Some(("扇区坐标", "Sector coordinate", "折叠到一个径向扇区的局部坐标；中心与半径保持不变。", "Local coordinate folded into one radial sector; center and radius are preserved.")),
+            (NodeOp::PolarRepeat, "index") => Some(("扇区序号", "Sector index", "按极角顺序从零开始；扇区边界两侧使用相邻序号。", "Zero-based angular sector index; adjacent indices meet at sector boundaries.")),
+            (NodeOp::PolarRepeat, "count") => Some(("扇区总数", "Sector count", "实际使用的扇区数量，取整并限制在 1 到 256。", "Number of sectors used, rounded and limited to 1 through 256.")),
+            (NodeOp::Tile, "coordinate") => Some(("单元局部坐标", "Cell-local coordinate", "像素坐标相对所在网格单元中心的位置，可直接输入局部形状或变换。", "Pixel coordinate relative to its grid-cell center, ready for local shapes or transforms.")),
+            (NodeOp::Tile, "cell") => Some(("网格单元", "Grid cell", "零起始的列、行坐标。", "Zero-based column and row coordinates.")),
+            (NodeOp::Tile, "index") => Some(("线性序号", "Linear index", "按行优先顺序从零开始的网格单元序号。", "Zero-based row-major grid-cell index.")),
+            (NodeOp::Tile, "count") => Some(("单元总数", "Element count", "列数与行数的乘积，限制在可精确表示的整数范围内。", "Product of columns and rows, bounded to the exactly representable integer range.")),
+            (NodeOp::IndexContext, "cell") => Some(("网格单元", "Grid cell", "限制在指定网格范围内的零起始列、行坐标。", "Zero-based column and row coordinates clamped to the supplied grid.")),
+            (NodeOp::IndexContext, "index") => Some(("线性序号", "Linear index", "从零开始的重复序号或行优先网格序号。", "Zero-based row-major index computed from the grid cell.")),
+            (NodeOp::IndexContext, "count") => Some(("单元总数", "Element count", "列数与行数的乘积。", "Product of the grid columns and rows.")),
+            (NodeOp::IndexContext, "progress") => Some(("序号进度", "Index progress", "将行优先序号归一化到 0..1；单个单元返回 0。", "Row-major index normalized to 0..1; a single cell returns 0.")),
+            (NodeOp::Stagger, "time") => Some(("局部时间", "Local time", "输入秒数减去 index 乘 delay；可直接驱动任意时间函数。", "Input seconds minus index times delay, ready to drive any time function.")),
+            (NodeOp::Random, "value") => Some(("随机 A", "Random A", "由整数序号与种子决定，不随时间或求值顺序变化。", "Deterministic from the integer index and seed, independent of time and evaluation order.")),
+            (NodeOp::Oscillator { .. }, "value") => Some(("周期值", "Periodic value", "根据当前时间、频率、相位、振幅和偏移计算，不依赖先前帧。", "Computed from current time, frequency, phase, amplitude and offset without depending on previous frames.")),
+            (NodeOp::Falloff { .. }, "factor") => Some(("衰减系数", "Falloff factor", "按所选曲线将有符号像素距离映射到 0..1。", "Maps signed pixel distance to 0..1 using the selected response curve.")),
+            (NodeOp::Compare { .. }, "value") => Some(("比较结果", "Comparison result", "按所选关系比较两个 Float，输出可连接到 Select。", "Compares two Floats using the selected relation and can drive Select.")),
+            (NodeOp::SwitchTime, "value") => Some(("时间分支值", "Time-switched value", "切换时刻前后选择对应 Float 输入。", "Selects the corresponding Float input before or after the switch time.")),
+            _ => None,
+        };
+        if let Some(help) = specific {
+            return help;
+        }
         if matches!(op, NodeOp::SplitColor) {
             return match id {
                 "r" => (
@@ -339,6 +437,10 @@ fn help(op: &NodeOp, id: &str, output: bool, semantic: PortSemantic) -> Help {
             PortSemantic::Seconds => ("秒值","Seconds value","参数声明以秒为单位；可能表示时长或偏移，不自动代表宿主当前时钟。","Parameter-declared seconds; may represent duration or offset, not automatically the host's current clock."),
             PortSemantic::Frame if matches!(op,NodeOp::FrameIndex) => ("局部帧","Local frame","效果局部帧索引，保留小数帧；不要直接当作秒或像素长度使用。","Effect-local frame index, including fractional frames; do not directly treat it as seconds or pixel length."),
             PortSemantic::Frame => ("帧值","Frames value","参数声明以帧为单位；不自动代表宿主当前帧索引，也不隐式换算为秒。","Parameter-declared frames; not automatically the host's current frame index and not implicitly converted to seconds."),
+            PortSemantic::Angle => ("角度值","Angle (degrees)","以度为单位；角度端口会按其节点语义换算，不会自动转为弧度。","Degrees; angle-aware nodes perform their declared conversion, with no automatic conversion to radians."),
+            PortSemantic::Index => ("重复单元序号","Repeat index","由 Tile 或 Polar Repeat 产生的零起始序号，用于逐单元错帧与稳定随机。","Zero-based index from Tile or Polar Repeat for per-cell stagger and stable random values."),
+            PortSemantic::CellIndex => ("网格单元坐标","Grid cell coordinate","Tile 网格中的零起始列、行坐标。","Zero-based column and row coordinates in a Tile grid."),
+            PortSemantic::Count => ("数量","Count","非负数量或网格尺寸；编译时取整并限制最大值。","Nonnegative count or grid dimensions; rounded and bounded during compilation."),
             PortSemantic::DistancePixels => ("有符号距离","Signed distance","单位是图层逻辑像素，内侧负、边界零、外侧正；连接 SDF 运算、Fill 或 Stroke。","Layer logical pixels: negative inside, zero at the boundary, positive outside. Connect to SDF operations, Fill or Stroke."),
             PortSemantic::Color => ("颜色","Color","当前图声明工作空间/Alpha 模式中的 RGBA；颜色常量及参数本身以 straight RGBA 编辑。","RGBA in the graph's declared working space and alpha mode; color literals and parameters are edited as straight RGBA."),
             PortSemantic::Bool => ("开关","Boolean","true/false，只能接开关条件；不隐式转换为 Float。","true/false; connects to boolean conditions without implicit Float conversion."),
@@ -349,6 +451,71 @@ fn help(op: &NodeOp, id: &str, output: bool, semantic: PortSemantic) -> Help {
         };
     }
     match (op,id) {
+        (NodeOp::Transform2D | NodeOp::Transform3D | NodeOp::Project3D,"position") => ("位置","Position","需要变换的点。","Point to transform."),
+        (NodeOp::Transform2D | NodeOp::Transform3D,"translation") => ("平移","Translation","正值向右或向下移动。","Translation applied after rotation."),
+        (NodeOp::Transform2D | NodeOp::Transform3D,"scale") => ("缩放","Scale","1 为原大小，负数翻转对应轴。","One preserves size, negative values flip an axis."),
+        (NodeOp::Transform2D | NodeOp::Transform3D,"pivot") => ("轴心","Pivot","缩放和旋转的共同中心。","Shared rotation and scale pivot."),
+        (NodeOp::Transform2D | NodeOp::Transform3D,"rotation") => ("旋转","Rotation","角度以度表示。","Rotation in degrees."),
+        (NodeOp::Project3D,"camera") => ("摄影机位置","Camera","摄影机的世界坐标。","World-space camera position."),
+        (NodeOp::Project3D,"target") => ("目标点","Target","摄影机指向的世界坐标。","World point the camera looks at."),
+        (NodeOp::Project3D,"zoom") => ("焦距","Zoom","以像素表示的焦距。","Focal length in pixels."),
+        (NodeOp::Project3D,"up") => ("上方向","Up","世界坐标中的向上方向。","Camera up direction in world space."),
+        (NodeOp::Project3D,"center") => ("画面中心","Center","投影中心在图层中的像素坐标。","Center of projection in layer pixels."),
+        (NodeOp::Atan2,"x") => ("X","X","方向的水平分量。","Horizontal component of the direction."),
+        (NodeOp::Atan2,"y") => ("Y","Y","方向的垂直分量。","Vertical component of the direction."),
+        (NodeOp::Text { .. } | NodeOp::GlyphAt { .. }, "size") => ("字号", "Font size", "每个 em 的像素数。零或负数隐藏文字。", "Pixels per em. A nonpositive size hides the text."),
+        (NodeOp::Text { .. }, "center") => ("锚点", "Anchor", "垂直居中，水平方向按左、中、右对齐。", "Vertically centered anchor with left, center or right alignment."),
+        (NodeOp::GlyphAt { index_mode: GlyphIndexMode::Normalized, .. }, "index") => ("字符位置", "Normalized glyph position", "0 选择第一个字符，1 选择最后一个字符，中间值按字符数均匀映射。", "Zero selects the first character and one the last, with the interval mapped evenly across the character set."),
+        (NodeOp::GlyphAt { .. }, "index") => ("字符序号", "Glyph index", "从零开始，向下取整，负数和越界序号循环。", "Zero-based, rounded down and wrapped in either direction."),
+        (NodeOp::SdfGlow,"radius") => ("发光半径","Radius","光晕在指定像素距离衰减到 1/16，零关闭。","Glow falls to 1/16 at this pixel radius, zero disables it."),
+        (NodeOp::SdfGlow,"intensity") => ("强度","Intensity","乘以衰减后的覆盖率，输出限制在 0 到 1。","Multiplier for attenuation, clamped to unit coverage."),
+        (NodeOp::ColorRamp { .. },"factor") => ("映射值","Factor","输入范围 0 到 1。","Normalized lookup value."),
+        (NodeOp::ColorRamp { .. },"color_a") => ("颜色 A","Color A","起始颜色。","Start color."),
+        (NodeOp::ColorRamp { .. },"color_b") => ("颜色 B","Color B","第一中间色。","First interior color."),
+        (NodeOp::ColorRamp { .. },"color_c") => ("颜色 C","Color C","第二中间色。","Second interior color."),
+        (NodeOp::ColorRamp { .. },"color_d") => ("颜色 D","Color D","结束颜色。","End color."),
+        (NodeOp::ColorRamp { .. },"stop_b") => ("位置 B","Stop B","第一中间色的位置。","Position of the first interior color."),
+        (NodeOp::ColorRamp { .. },"stop_c") => ("位置 C","Stop C","第二中间色的位置，最小为位置 B。","Position of the second interior color, limited by stop B."),
+        (NodeOp::Mirror,"coordinate") => ("待镜像坐标","Coordinate","输入位置或 UV 坐标；启用的轴将围绕 pivot 折叠对称。","Position or UV coordinates to mirror across the enabled axes around pivot."),
+        (NodeOp::Mirror,"pivot") => ("镜像轴心","Pivot","像素坐标或归一化坐标中的镜像轴心，与 coordinate 使用同一坐标系。","Mirror origin in the same pixel or normalized coordinate space as coordinate."),
+        (NodeOp::Mirror,"mirror_x") => ("镜像 X","Mirror X","启用后按 X 轴折叠坐标，使轴两侧映射到同一侧。","Folds coordinates across the X axis so both sides map to one side."),
+        (NodeOp::Mirror,"mirror_y") => ("镜像 Y","Mirror Y","启用后按 Y 轴折叠坐标，使轴两侧映射到同一侧。","Folds coordinates across the Y axis so both sides map to one side."),
+        (NodeOp::PolarRepeat,"coordinate") => ("极坐标","Coordinate","以 center 为原点，将坐标折叠到相邻径向扇区。","Coordinate folded into a radial sector around center."),
+        (NodeOp::PolarRepeat,"center") => ("重复中心","Center","极坐标扇区的旋转中心，与 coordinate 使用相同坐标系。","Rotation origin for the polar sectors, in the same space as coordinate."),
+        (NodeOp::PolarRepeat,"segments") => ("扇区数量","Segments","径向重复的数量，取整后限制在 1 到 256。","Number of radial copies, rounded and limited to 1 through 256."),
+        (NodeOp::PolarRepeat,"rotation") => ("扇区旋转","Rotation","以度为单位旋转径向重复布局。","Rotates the radial layout in degrees."),
+        (NodeOp::Tile,"coordinate") => ("图层像素位置","Position","图层左上为原点的逻辑像素位置；输出为所在网格单元内以中心为原点的坐标。","Layer logical-pixel position from the top-left; output is centered within its grid cell."),
+        (NodeOp::Tile,"grid_count") | (NodeOp::IndexContext,"grid_count") => ("列与行","Columns and rows","网格的列数和行数；各维取整并限制在 1 到 4096。","Grid columns and rows, rounded and limited to 1 through 4096 per axis."),
+        (NodeOp::Tile,"cell") | (NodeOp::IndexContext,"cell") => ("网格单元","Grid cell","零起始列、行坐标，可直接输入 Index Context。","Zero-based column and row coordinates; can feed Index Context directly."),
+        (NodeOp::IndexContext,"position") => ("待索引位置","Position","按图层尺寸和列行数换算成网格单元；可改接重复节点输出的序号和总数。","Maps layer position to a grid cell; alternatively connect a repeat node's index and count."),
+        (NodeOp::IndexContext,"index") => ("重复序号","Repeat index","可与 count 同时连接 Tile 或 Polar Repeat 的 index。","Connect the index output of Tile or Polar Repeat together with count."),
+        (NodeOp::IndexContext,"count") => ("重复总数","Repeat count","与 index 配对连接重复节点的 count 输出。","Connect the repeat node's count output together with index."),
+        (NodeOp::IndexContext,"progress") => ("序号进度","Index progress","按行优先序号归一化到 0..1；单个单元返回 0。","Row-major index normalized to 0..1; a single cell returns 0."),
+        (NodeOp::Stagger,"time") => ("时间","Time","效果局部秒数；按 index 逐单元扣除 delay。","Effect-local time in seconds, offset by delay times index."),
+        (NodeOp::Stagger,"index") => ("重复序号","Repeat index","每个重复单元的零起始序号。","Zero-based index for each repeated element."),
+        (NodeOp::Stagger,"delay") => ("逐项延迟","Delay per element","每增加一个序号扣除的秒数；适合连接 AE 时间并逐单元错帧。","Seconds subtracted per index step for per-element timing offsets."),
+        (NodeOp::Random,"index") => ("稳定序号","Stable index","整数化后与 seed 共同决定随机值；相同索引和种子在任意帧结果不变。","Rounded with the seed to produce a deterministic value that is constant across frames."),
+        (NodeOp::Random,"seed") => ("随机种子","Seed","改变序列而不改变时间行为的整数种子。","Integer seed that changes the sequence without introducing time dependence."),
+        (NodeOp::Random,"minimum") => ("随机下界","Minimum","随机值区间下界；可以高于 maximum 以反向映射。","Lower bound of the random range; may exceed maximum to reverse the mapping."),
+        (NodeOp::Random,"maximum") => ("随机上界","Maximum","随机值区间上界。","Upper bound of the random range."),
+        (NodeOp::Oscillator { .. },"frequency") => ("频率","Frequency","每秒周期数；负值反向播放波形。","Cycles per second; negative values reverse the waveform."),
+        (NodeOp::Oscillator { .. },"phase") => ("相位","Phase","以度为单位的周期偏移。","Cycle offset in degrees."),
+        (NodeOp::Oscillator { .. },"amplitude") => ("振幅","Amplitude","波形相对 offset 的幅度。","Waveform amplitude around offset."),
+        (NodeOp::Oscillator { .. },"offset") => ("中心值","Offset","叠加在波形上的中心值。","Value added to the waveform."),
+        (NodeOp::Falloff { .. },"start") => ("开始距离","Start distance","距离从此处开始由 0 变化到 end 对应的 1。","Distance where the factor begins changing from 0 toward 1 at end."),
+        (NodeOp::Falloff { .. },"end") => ("结束距离","End distance","与 start 共同定义过渡区间；反向端点会反转渐变。","Defines the transition range with start; reversed endpoints reverse the falloff."),
+        (NodeOp::Compare { .. },"a") => ("左值","A","参与比较的第一个 Float。","First Float value to compare."),
+        (NodeOp::Compare { .. },"b") => ("右值","B","参与比较的第二个 Float。","Second Float value to compare."),
+        (NodeOp::SwitchTime,"time") => ("当前时间","Time","秒数小于 switch_time 时输出 before，否则输出 after。","Outputs before when time is less than switch_time, otherwise after."),
+        (NodeOp::SwitchTime,"switch_time") => ("切换时刻","Switch time","以秒为单位的分界时刻。","Boundary time in seconds."),
+        (NodeOp::SwitchTime,"before") => ("切换前","Before","分界时刻之前的输出值。","Output value before the boundary."),
+        (NodeOp::SwitchTime,"after") => ("切换后","After","分界时刻及之后的输出值。","Output value at and after the boundary."),
+        (NodeOp::SdfArc,"start_angle") => ("起始角度","Start angle","圆弧起点角度，以度为单位；从正 X 方向开始，正角度沿画面顺时针。","Arc start in degrees from +X; positive angles run clockwise on screen."),
+        (NodeOp::SdfArc,"end_angle") => ("结束角度","End angle","圆弧终点角度，以度为单位；小于起点时顺时针跨过 360 度边界。","Arc end in degrees; values below the start sweep clockwise across the 360-degree boundary."),
+        (NodeOp::SdfArc | NodeOp::SdfTriangle | NodeOp::SdfPolygon,"radius") => ("外接半径","Circumradius","规则图元外接圆半径，单位为图层逻辑像素。","Circumradius of the regular primitive in layer logical pixels."),
+        (NodeOp::SdfArc,"width") => ("弧线全宽","Arc width","以路径中心线为基准向两侧各延伸一半；像素全宽为零时输出细线距离。","Full stroke width around the arc path; zero produces a thin-line distance field."),
+        (NodeOp::SdfTriangle | NodeOp::SdfPolygon,"rotation") => ("旋转角度","Rotation (degrees)","以度为单位调整规则图元方向。","Adjusts the regular primitive orientation in degrees."),
+        (NodeOp::SdfPolygon,"sides") => ("边数","Sides","取整并限制在 3 到 64 的规则多边形边数。","Rounded regular-polygon side count, limited to 3 through 64."),
         (NodeOp::SampleImage{coordinates:SampleCoordinates::Pixels},"coordinate") => ("采样像素位置","Sample position (pixels)","图层左上为原点，X 右、Y 下，单位是逻辑像素；例如连接 Position。","Layer top-left origin, X right/Y down, in logical pixels; connect Position, for example."),
         (NodeOp::SampleImage{coordinates:SampleCoordinates::Uv},"coordinate") => ("采样 UV","Sample UV","归一化采样坐标；图层范围内为 0..1，例如连接 UV。","Normalized sample coordinates, 0..1 across the layer; connect UV, for example."),
         (_,"position") => ("像素位置","Position (pixels)","要评估距离的图层逻辑像素坐标；左上为原点，X 右、Y 下。已知 UV 输入必须先换算。","Layer logical pixel coordinates to evaluate; top-left origin, X right/Y down. Known UV sources must be converted first."),
@@ -430,6 +597,7 @@ pub fn node_description(operation: &NodeOp) -> (&'static str, &'static str) {
             MathOp::Dot => ("对同形状 Vec2/Vec3 求点积，返回普通 Float；未跟踪相乘后的单位。","Takes the dot product of matching Vec2/Vec3 inputs, returning generic Float; product units are not tracked."),
             MathOp::Length => ("计算 Vec2/Vec3 的欧氏长度，返回普通 Float；未跟踪输入单位。","Returns the Euclidean length of Vec2/Vec3 as generic Float; input units are not tracked."),
             MathOp::Normalize => ("归一化 Vec2/Vec3；零向量返回零，输出为普通向量且不证明坐标语义。","Normalizes Vec2/Vec3; zero vectors return zero, and output remains a generic vector without proven coordinate meaning."),
+            MathOp::Modulo => ("按正周期逐分量取模；负周期按绝对值处理，周期为零时返回零。","Computes a positive componentwise remainder; negative periods use their absolute value and zero periods return zero."),
         },
         NodeOp::Splat{..} => ("显式把一个 Float 复制到 Vec2/Vec3 各分量；结果不自动声明坐标单位。","Explicitly replicates a Float into all Vec2/Vec3 components; the result does not automatically declare coordinate units."),
         NodeOp::CombineVec2|NodeOp::CombineVec3 => ("显式组合各个 Float 分量，得到普通数值向量；不假设位置或尺寸单位。","Explicitly combines Float components into a generic numeric vector without assuming position or size units."),
@@ -441,7 +609,31 @@ pub fn node_description(operation: &NodeOp) -> (&'static str, &'static str) {
         NodeOp::ColorMath{operation:ColorOp::SrgbEncode|ColorOp::SrgbDecode} => ("显式 sRGB 编码/解码 RGB；Alpha 不参与色彩传递函数。","Explicitly sRGB-encodes/decodes RGB; alpha does not participate in the transfer function."),
         NodeOp::ApplyMask => ("将限制后的覆盖率乘到 Alpha，保留 straight RGB；不执行图层混合。","Multiplies clamped coverage into alpha, preserving straight RGB; does not perform layer blending."),
         NodeOp::Select{..} => ("根据 Bool 选择两路同类型值；Image 选择需要额外 pass 规划，N1 不支持。","Selects between two same-type values using Bool. Image selection needs additional pass planning and is unsupported by N1."),
+        NodeOp::Transform2D => ("绕像素轴心缩放并旋转图形，再平移到目标位置。将输出接到图形或像素采样。", "Inverse sample mapping for translation, clockwise rotation and scaling about a pixel pivot."),
+        NodeOp::Atan2 => ("用 Y 和 X 计算方向，同时输出度数和弧度。零向量的方向为零。", "Computes atan2(y,x) in degrees and radians, returning zero at the origin."),
+        NodeOp::SplitVec2 => ("取出位置、UV 或网格单元的两个分量。", "Extracts the two scalar components of a position, UV or grid cell."),
+        NodeOp::SplitVec3 => ("取出世界坐标或三维向量的三个分量。", "Extracts the three scalar components of a world position or vector."),
+        NodeOp::Text { .. } => ("将单行文字排在像素锚点上，输出有符号距离和遮罩。字体轮廓随图保存。", "Places a single line at a pixel anchor, returning signed distance and coverage from an embedded atlas."),
+        NodeOp::GlyphAt { index_mode: GlyphIndexMode::Normalized, .. } => ("用 0 到 1 的输入在字符集中均匀选字，适合直接连接随机值或归一化进度。", "Selects evenly from the character set using a 0 to 1 input, ready for random values or normalized progress."),
+        NodeOp::GlyphAt { .. } => ("按序号从字符集中循环取字，重复字符和空格占位。整数序号可连接网格索引或稳定随机。", "Cycles through Unicode scalars in source order, including duplicates and spaces. Integer indices accept grid indices or stable random values."),
+        NodeOp::SdfGlow => ("从有符号距离生成柔和的外发光遮罩。颜色和叠加方式可以独立调整。", "Computes an analytic outer glow mask from a signed distance field."),
+        NodeOp::ColorRamp { .. } => ("用四个颜色和两个可调中间位置把数值映射为颜色。支持平滑、线性和分段。", "Maps a factor to four colors with movable stops and linear, smooth or step interpolation."),
+        NodeOp::Transform3D => ("绕三维轴心缩放，依次旋转 X、Y、Z，再平移。", "Scales about a pivot, rotates around X, Y and Z in order, then translates a point."),
+        NodeOp::Project3D => ("按摄影机位置、目标、上方向与焦距投影世界坐标，输出像素位置、深度和可见性。", "Projects a world point through a look-at camera to pixel position, depth and visibility."),
+        NodeOp::Mirror => ("围绕轴心折叠 X 和/或 Y 坐标，输入输出保留坐标数值形状；可用于位置、UV 和距离场。","Folds coordinates across the X and/or Y axes around a pivot while preserving their numeric space; useful with positions, UVs and distance fields."),
+        NodeOp::PolarRepeat => ("把坐标折叠到重复径向扇区并输出扇区序号和总数；序号可直接驱动错帧或确定性随机。","Folds coordinates into repeated radial sectors and outputs the sector index and count for stagger or deterministic random values."),
+        NodeOp::Tile => ("把像素位置映射到网格单元中心局部坐标，同时输出行优先单元坐标、序号和总数。","Maps pixel positions to cell-centered local coordinates and outputs row-major cell coordinates, index and count."),
+        NodeOp::IndexContext => ("从图层位置、网格单元，或重复节点提供的序号与总数计算索引上下文和 0..1 进度。","Computes index context and 0..1 progress from layer position, a grid cell, or a repeat node's index/count pair."),
+        NodeOp::Stagger => ("按重复单元序号从局部时间中减去逐项延迟；完全由当前时间、序号和延迟决定，支持跳帧与倒放。","Offsets local time by index times delay; depends only on current time, index and delay, so seeks and reverse playback are deterministic."),
+        NodeOp::Random => ("使用整数哈希从序号和种子生成四路固定随机值；不读取时间，跳帧、倒放和重新渲染保持一致。","Uses an integer hash of index and seed for stable random values; independent of time, seeking and playback direction."),
+        NodeOp::Oscillator { .. } => ("按选择的波形、频率和相位计算时间函数；结果由当前时间决定，不依赖帧顺序。","Evaluates the selected waveform from time, frequency and phase; independent of frame evaluation order."),
+        NodeOp::Falloff { .. } => ("将有符号像素距离映射到 0..1，可选线性、平滑或阶跃模式，并支持反向范围。","Maps signed pixel distance to 0..1 with linear, smooth or step response and reversible ranges."),
+        NodeOp::Compare { .. } => ("按选择的比较关系比较两个 Float，输出 Bool 供 Select 等条件节点使用。","Compares two Floats using the selected relation and outputs Bool for conditional nodes such as Select."),
+        NodeOp::SwitchTime => ("在指定秒数前后切换两个 Float 输入；比较当前求值时间，不依赖先前帧。","Switches between two Float inputs at a specified time, without depending on previously evaluated frames."),
         NodeOp::SdfCircle => ("在像素坐标中计算圆的有符号距离：内侧负、边界零、外侧正。","Computes a circle's signed distance in pixel coordinates: negative inside, zero at the boundary, positive outside."),
+        NodeOp::SdfArc => ("计算有宽度的有限圆弧距离；角度以度表示，正向跨越 360 度，整圆可用 360 度范围；相同起止角度表示单点弧。","Computes the signed distance to a stroked finite arc; angles use degrees and clockwise sweeps, with a 360-degree sweep producing a full ring and equal angles a point arc."),
+        NodeOp::SdfTriangle => ("以外接半径和旋转角计算等边三角形距离，输出有符号像素距离。","Computes an equilateral triangle from circumradius and rotation, returning a signed pixel distance."),
+        NodeOp::SdfPolygon => ("以外接半径、边数和旋转角计算规则多边形距离；边数限制在 3 到 64。","Computes a regular polygon from circumradius, side count and rotation; side count is limited to 3 through 64."),
         NodeOp::SdfRoundedRectangle => ("使用中心、半尺寸和圆角像素半径计算圆角矩形距离；圆角自动限制到半尺寸内。","Computes rounded-rectangle distance using center, half size and pixel corner radius; corners clamp to the half size."),
         NodeOp::SdfLine|NodeOp::SdfCapsule => ("使用同一像素坐标系的两端点计算线段/胶囊距离；Line 使用全宽，Capsule 使用半径。","Computes segment/capsule distance from endpoints in the same pixel coordinates; Line uses full width, Capsule uses radius."),
         NodeOp::SdfUnion|NodeOp::SdfIntersection|NodeOp::SdfDifference => ("组合两个相同像素坐标系的 Distance Pixels 距离场；不是 Float 或颜色混合。","Combines two Distance Pixels fields in the same pixel coordinates; not a Float or color blend."),

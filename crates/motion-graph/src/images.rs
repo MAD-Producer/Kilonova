@@ -278,7 +278,9 @@ pub(crate) fn take_json_images(
 pub(crate) fn references(nodes: &[Node], images: &mut BTreeSet<String>) {
     for node in nodes {
         match &node.operation {
-            NodeOp::ImageAsset { image } => {
+            NodeOp::ImageAsset { image }
+            | NodeOp::Text { image, .. }
+            | NodeOp::GlyphAt { image, .. } => {
                 images.insert(image.clone());
             }
             NodeOp::Group { graph } => references(&graph.nodes, images),
@@ -347,13 +349,18 @@ impl GraphDocument {
         ) -> Result<()> {
             for node in nodes {
                 match &node.operation {
-                    NodeOp::ImageAsset { image } if !images.contains_key(image) => {
+                    NodeOp::ImageAsset { image }
+                    | NodeOp::Text { image, .. }
+                    | NodeOp::GlyphAt { image, .. } if !images.contains_key(image) => {
                         return Err(Error::invalid(
                             ErrorCode::InvalidValue,
                             Some(&node.id),
                             Some("image"),
                             "graph image resource is missing",
                         ));
+                    }
+                    NodeOp::Text { image, .. } | NodeOp::GlyphAt { image, .. } => {
+                        crate::text::validate(node, &images[image])?;
                     }
                     NodeOp::Group { graph } => check(&graph.nodes, images)?,
                     _ => {}

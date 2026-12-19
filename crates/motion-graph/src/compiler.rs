@@ -122,9 +122,9 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
         for (id, port) in ports {
             use crate::PortSemantic::*;
             let semantic_valid = match port.value_type {
-                ValueType::Float => matches!(port.semantic, Scalar | Seconds | Frame | SizePixels),
+                ValueType::Float => matches!(port.semantic, Scalar | Seconds | Frame | Angle | Index | Count | SizePixels),
                 ValueType::Vec2 | ValueType::Vec3 => {
-                    matches!(port.semantic, Vector | PositionPixels | Uv | SizePixels)
+                    matches!(port.semantic, Vector | PositionPixels | Uv | SizePixels | CellIndex | Count)
                 }
                 ValueType::Color => port.semantic == Color,
                 ValueType::Bool => port.semantic == Bool,
@@ -333,6 +333,149 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
                 vec![("factor", ValueType::Float), ("color", ValueType::Color)],
             )
         }
+        NodeOp::Transform2D => (
+            vec![("position", ValueType::Vec2), ("translation", ValueType::Vec2), ("pivot", ValueType::Vec2), ("scale", ValueType::Vec2), ("rotation", ValueType::Float)],
+            vec![("position", ValueType::Vec2)],
+        ),
+        NodeOp::Atan2 => (
+            vec![("y", ValueType::Float), ("x", ValueType::Float)],
+            vec![("angle", ValueType::Float), ("radians", ValueType::Float)],
+        ),
+        NodeOp::SplitVec2 => (
+            vec![("value", ValueType::Vec2)],
+            vec![("x", ValueType::Float), ("y", ValueType::Float)],
+        ),
+        NodeOp::SplitVec3 => (
+            vec![("value", ValueType::Vec3)],
+            vec![("x", ValueType::Float), ("y", ValueType::Float), ("z", ValueType::Float)],
+        ),
+        NodeOp::Text { .. } | NodeOp::GlyphAt { .. } => {
+            let mut inputs = vec![
+                ("position", ValueType::Vec2),
+                ("center", ValueType::Vec2),
+                ("size", ValueType::Float),
+            ];
+            let mut outputs = vec![
+                ("distance", ValueType::DistancePixels),
+                ("coverage", ValueType::Float),
+            ];
+            if matches!(node.operation, NodeOp::GlyphAt { .. }) {
+                inputs.push(("index", ValueType::Float));
+                outputs.push(("count", ValueType::Float));
+            }
+            (inputs, outputs)
+        }
+        NodeOp::SdfGlow => (
+            vec![("distance", ValueType::DistancePixels), ("radius", ValueType::Float), ("intensity", ValueType::Float)],
+            vec![("coverage", ValueType::Float)],
+        ),
+        NodeOp::ColorRamp { .. } => (
+            vec![("factor", ValueType::Float), ("color_a", ValueType::Color), ("color_b", ValueType::Color), ("color_c", ValueType::Color), ("color_d", ValueType::Color), ("stop_b", ValueType::Float), ("stop_c", ValueType::Float)],
+            vec![("color", ValueType::Color)],
+        ),
+        NodeOp::Transform3D => (
+            vec![("position", ValueType::Vec3), ("translation", ValueType::Vec3), ("pivot", ValueType::Vec3), ("scale", ValueType::Vec3), ("rotation", ValueType::Vec3)],
+            vec![("position", ValueType::Vec3)],
+        ),
+        NodeOp::Project3D => (
+            vec![("position", ValueType::Vec3), ("camera", ValueType::Vec3), ("target", ValueType::Vec3), ("up", ValueType::Vec3), ("zoom", ValueType::Float), ("center", ValueType::Vec2)],
+            vec![("position", ValueType::Vec2), ("depth", ValueType::Float), ("visible", ValueType::Bool)],
+        ),
+        NodeOp::Mirror => (
+            vec![
+                ("coordinate", ValueType::Vec2),
+                ("pivot", ValueType::Vec2),
+                ("mirror_x", ValueType::Bool),
+                ("mirror_y", ValueType::Bool),
+            ],
+            vec![("coordinate", ValueType::Vec2)],
+        ),
+        NodeOp::PolarRepeat => (
+            vec![
+                ("coordinate", ValueType::Vec2),
+                ("center", ValueType::Vec2),
+                ("segments", ValueType::Float),
+                ("rotation", ValueType::Float),
+            ],
+            vec![
+                ("coordinate", ValueType::Vec2),
+                ("index", ValueType::Float),
+                ("count", ValueType::Float),
+            ],
+        ),
+        NodeOp::Tile => (
+            vec![("coordinate", ValueType::Vec2), ("grid_count", ValueType::Vec2)],
+            vec![
+                ("coordinate", ValueType::Vec2),
+                ("cell", ValueType::Vec2),
+                ("index", ValueType::Float),
+                ("count", ValueType::Float),
+            ],
+        ),
+        NodeOp::IndexContext => (
+            vec![
+                ("position", ValueType::Vec2),
+                ("cell", ValueType::Vec2),
+                ("grid_count", ValueType::Vec2),
+                ("index", ValueType::Float),
+                ("count", ValueType::Float),
+            ],
+            vec![
+                ("cell", ValueType::Vec2),
+                ("index", ValueType::Float),
+                ("count", ValueType::Float),
+                ("progress", ValueType::Float),
+            ],
+        ),
+        NodeOp::Stagger => (
+            vec![
+                ("time", ValueType::Float),
+                ("index", ValueType::Float),
+                ("delay", ValueType::Float),
+            ],
+            vec![("time", ValueType::Float)],
+        ),
+        NodeOp::Random => (
+            vec![
+                ("index", ValueType::Float),
+                ("seed", ValueType::Float),
+                ("minimum", ValueType::Float),
+                ("maximum", ValueType::Float),
+            ],
+            vec![("value", ValueType::Float), ("value_b", ValueType::Float),
+                 ("value_c", ValueType::Float), ("value_d", ValueType::Float)],
+        ),
+        NodeOp::Oscillator { .. } => (
+            vec![
+                ("time", ValueType::Float),
+                ("frequency", ValueType::Float),
+                ("phase", ValueType::Float),
+                ("amplitude", ValueType::Float),
+                ("offset", ValueType::Float),
+            ],
+            vec![("value", ValueType::Float)],
+        ),
+        NodeOp::Falloff { .. } => (
+            vec![
+                ("distance", ValueType::DistancePixels),
+                ("start", ValueType::Float),
+                ("end", ValueType::Float),
+            ],
+            vec![("factor", ValueType::Float)],
+        ),
+        NodeOp::Compare { .. } => (
+            vec![("a", ValueType::Float), ("b", ValueType::Float)],
+            vec![("value", ValueType::Bool)],
+        ),
+        NodeOp::SwitchTime => (
+            vec![
+                ("time", ValueType::Float),
+                ("switch_time", ValueType::Float),
+                ("before", ValueType::Float),
+                ("after", ValueType::Float),
+            ],
+            vec![("value", ValueType::Float)],
+        ),
         NodeOp::Gradient { .. } => (
             vec![
                 ("coordinate", ValueType::Vec2),
@@ -371,6 +514,36 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
                 ("position", ValueType::Vec2),
                 ("center", ValueType::Vec2),
                 ("radius", ValueType::Float),
+            ],
+            vec![("distance", ValueType::DistancePixels)],
+        ),
+        NodeOp::SdfArc => (
+            vec![
+                ("position", ValueType::Vec2),
+                ("center", ValueType::Vec2),
+                ("radius", ValueType::Float),
+                ("start_angle", ValueType::Float),
+                ("end_angle", ValueType::Float),
+                ("width", ValueType::Float),
+            ],
+            vec![("distance", ValueType::DistancePixels)],
+        ),
+        NodeOp::SdfTriangle => (
+            vec![
+                ("position", ValueType::Vec2),
+                ("center", ValueType::Vec2),
+                ("radius", ValueType::Float),
+                ("rotation", ValueType::Float),
+            ],
+            vec![("distance", ValueType::DistancePixels)],
+        ),
+        NodeOp::SdfPolygon => (
+            vec![
+                ("position", ValueType::Vec2),
+                ("center", ValueType::Vec2),
+                ("radius", ValueType::Float),
+                ("sides", ValueType::Float),
+                ("rotation", ValueType::Float),
             ],
             vec![("distance", ValueType::DistancePixels)],
         ),
@@ -798,6 +971,18 @@ fn validate_root(
         if !reachable.insert(id.clone()) {
             continue;
         }
+        if matches!(nodes[&id].operation, NodeOp::IndexContext) {
+            let has_index = incoming.contains_key(&PortRef::new(&id, "index"));
+            let has_count = incoming.contains_key(&PortRef::new(&id, "count"));
+            if has_index != has_count {
+                return Err(Error::invalid(
+                    ErrorCode::MissingInput,
+                    Some(&id),
+                    Some(if has_index { "count" } else { "index" }),
+                    "repeat index and count must be connected together",
+                ));
+            }
+        }
         for port in ports[&id].inputs.keys() {
             // Incomplete nodes outside this output's dependency chain are drafts.
             // Structural, value, edge and cycle validation above still covers them.
@@ -965,6 +1150,53 @@ fn compile_plan(
         builder.input(&plan.output_node, "color").expr
     };
     let mut support = helpers(document.alpha_mode);
+    let used = |f: fn(&NodeOp) -> bool| plan.reachable_nodes.iter().any(|id| f(&nodes[id.as_str()].operation));
+    if used(|op| matches!(op, NodeOp::Transform2D | NodeOp::Transform3D | NodeOp::Project3D | NodeOp::SdfTriangle | NodeOp::SdfPolygon)) {
+        support.push_str("fn ng_rotate2(p:vec2<f32>,angle:f32)->vec2<f32>{let c=cos(angle);let s=sin(angle);return vec2<f32>(c*p.x-s*p.y,s*p.x+c*p.y);}\n");
+    }
+    if used(|op| matches!(op, NodeOp::Transform2D | NodeOp::Transform3D | NodeOp::Project3D)) {
+        support.push_str(include_str!("transform.wgsl"));
+    }
+    if used(|op| matches!(op, NodeOp::Text { .. } | NodeOp::GlyphAt { .. })) {
+        support.push_str(include_str!("text.wgsl"));
+    }
+    if used(|op| matches!(op, NodeOp::ColorRamp { .. })) {
+        support.push_str(include_str!("ramp.wgsl"));
+    }
+    if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Tile | NodeOp::IndexContext)) {
+        support.push_str(r#"struct ng_tile_result{coordinate:vec2<f32>,cell:vec2<f32>,index:f32,count:f32,}
+struct ng_index_result{cell:vec2<f32>,index:f32,count:f32,progress:f32,}
+fn ng_grid_count(value:vec2<f32>)->vec2<f32>{return clamp(floor(abs(value)+vec2<f32>(0.5)),vec2<f32>(1.0),vec2<f32>(4096.0));}
+fn ng_index_context(cell_input:vec2<f32>,grid_input:vec2<f32>)->ng_index_result{let grid=ng_grid_count(grid_input);let cell=clamp(floor(cell_input+vec2<f32>(0.5)),vec2<f32>(0.0),grid-vec2<f32>(1.0));let count=grid.x*grid.y;let index=cell.y*grid.x+cell.x;return ng_index_result(cell,index,count,index/max(count-1.0,1.0));}
+fn ng_index_repeat(index_input:f32,count_input:f32,cell_input:vec2<f32>,grid_input:vec2<f32>)->ng_index_result{let context=ng_index_context(cell_input,grid_input);let count=clamp(floor(abs(count_input)+0.5),1.0,16777216.0);let index=clamp(floor(index_input+0.5),0.0,count-1.0);return ng_index_result(context.cell,index,count,index/max(count-1.0,1.0));}
+fn ng_tile(p:vec2<f32>,grid_input:vec2<f32>,size:vec2<f32>)->ng_tile_result{let grid=ng_grid_count(grid_input);let cell=clamp(floor(p/max(size,vec2<f32>(1.0e-6))*grid),vec2<f32>(0.0),grid-vec2<f32>(1.0));let coordinate=p-(cell+vec2<f32>(0.5))*size/grid;let count=grid.x*grid.y;return ng_tile_result(coordinate,cell,cell.y*grid.x+cell.x,count);}
+"#);
+    }
+    if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::PolarRepeat)) {
+        support.push_str(r#"struct ng_polar_result{coordinate:vec2<f32>,index:f32,count:f32,}
+fn ng_polar_repeat(p:vec2<f32>,center:vec2<f32>,segments_input:f32,rotation:f32)->ng_polar_result{let count=clamp(floor(abs(segments_input)+0.5),1.0,256.0);let step=6.283185307179586/count;let rotation_rad=rotation*0.017453292519943295;let delta=p-center;let radius=length(delta);let safe_x=select(delta.x,1.0,delta.x==0.0&&delta.y==0.0);let angle=select(0.0,atan2(delta.y,safe_x)-rotation_rad,radius>1.0e-6);let sector=floor((angle+3.141592653589793+step*0.5)/step);let index=ng_mod1(sector,count);let center_angle=-3.141592653589793+sector*step;let local=angle-center_angle;return ng_polar_result(center+radius*vec2<f32>(cos(local),sin(local)),index,count);}
+"#);
+    }
+    if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::SdfTriangle | NodeOp::SdfPolygon)) {
+        support.push_str(r#"fn ng_polygon(p:vec2<f32>,radius_input:f32,sides_input:f32)->f32{let sides=clamp(floor(sides_input+0.5),3.0,64.0);let half=3.141592653589793/sides;let edge=6.283185307179586/sides;let angle=atan2(p.y,p.x);let sector=angle-floor(angle/edge+0.5)*edge;let radial=length(p);let q=radial*vec2<f32>(cos(sector),sin(sector));let radius=max(radius_input,0.0);let normal=radius*cos(half);let tangent=radius*sin(half);let a=vec2<f32>(normal,-tangent);let b=vec2<f32>(normal,tangent);let segment=b-a;let closest=a+segment*clamp(dot(q-a,segment)/max(dot(segment,segment),1.0e-12),0.0,1.0);let distance=length(q-closest);return select(distance,-distance,q.x<=normal);}
+"#);
+    }
+    if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::SdfArc)) {
+        support.push_str(r#"fn ng_arc(p:vec2<f32>,radius_input:f32,start_input:f32,end_input:f32,width_input:f32)->f32{let radius=max(radius_input,0.0);let half_width=max(width_input,0.0)*0.5;let delta=end_input-start_input;let start=start_input*0.017453292519943295;let a=vec2<f32>(radius*cos(start),radius*sin(start));if abs(delta)<=1.0e-6{return length(p-a)-half_width;}if abs(delta)>=360.0{return abs(length(p)-radius)-half_width;}let sweep=delta-floor(delta/360.0)*360.0;let end=(start_input+sweep)*0.017453292519943295;let angle=atan2(p.y,p.x);let relative=ng_mod1(angle-start,6.283185307179586);let radial=abs(length(p)-radius);let b=vec2<f32>(radius*cos(end),radius*sin(end));let endpoint=min(length(p-a),length(p-b));let distance=select(endpoint,radial,relative<=sweep*0.017453292519943295);return distance-half_width;}
+"#);
+    }
+    if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Random)) {
+        support.push_str(r#"fn ng_random(index:f32,seed:f32,lane:u32)->f32{var state=(lane*0xd1b54a35u)^bitcast<u32>(i32(floor(clamp(index,-16777216.0,16777216.0))))^(bitcast<u32>(i32(floor(clamp(seed,-65535.0,65535.0))))*0x9e3779b9u);state=state^(state>>16u);state=state*0x7feb352du;state=state^(state>>15u);state=state*0x846ca68bu;state=state^(state>>16u);return f32(state>>8u)*(1.0/16777216.0);}
+"#);
+    }
+    if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Oscillator { .. })) {
+        support.push_str(r#"fn ng_oscillator(time:f32,frequency:f32,phase:f32,amplitude:f32,offset:f32,mode:u32)->f32{let cycle=fract(time*frequency+phase/360.0);var wave=sin(6.283185307179586*cycle);if mode==1u{wave=1.0-4.0*abs(cycle-0.5);}else if mode==2u{wave=2.0*cycle-1.0;}else if mode==3u{wave=select(-1.0,1.0,cycle<0.5);}return offset+amplitude*wave;}
+"#);
+    }
+    if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Falloff { .. })) {
+        support.push_str(r#"fn ng_falloff(distance:f32,start:f32,end:f32,mode:u32)->f32{let span=end-start;var factor=0.0;if abs(span)<=1.0e-6{factor=select(0.0,1.0,distance>=end);}else{factor=clamp((distance-start)/span,0.0,1.0);}if mode==1u{return factor*factor*(3.0-2.0*factor);}if mode==2u{if abs(span)<=1.0e-6{return select(0.0,1.0,distance>=end);}return select(0.0,1.0,select(distance>=end,distance<=end,span<0.0));}return factor;}
+"#);
+    }
     if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::UvMapping)) {
         support.push_str(include_str!("uv_mapping.wgsl"));
     }
@@ -1016,7 +1248,10 @@ fn compile_plan(
         BTreeMap::new()
     };
     let images: BTreeSet<_> = plan.reachable_nodes.iter().filter_map(|id| match &nodes[id.as_str()].operation {
-        NodeOp::ImageAsset { image } => Some(image), _ => None,
+        NodeOp::ImageAsset { image }
+        | NodeOp::Text { image, .. }
+        | NodeOp::GlyphAt { image, .. } => Some(image),
+        _ => None,
     }).collect();
     if resources.len() + images.len() > 4 {
         return Err(Error::invalid(ErrorCode::Budget, None, Some("images"),
@@ -1574,6 +1809,66 @@ impl<'a> Builder<'a> {
                     false,
                 );
             }
+            Transform2D => self.put(node, "position", ValueType::Vec2,
+                format!("ng_transform2({}, {}, {}, {}, {})", input("position").expr, input("translation").expr, input("pivot").expr, input("scale").expr, input("rotation").expr), None, false),
+            Transform3D => self.put(node, "position", ValueType::Vec3,
+                format!("ng_transform3({}, {}, {}, {}, {})", input("position").expr, input("translation").expr, input("pivot").expr, input("scale").expr, input("rotation").expr), None, false),
+            Project3D => {
+                let expr = format!("ng_project({}, {}, {}, {}, {}, {})",input("position").expr, input("camera").expr, input("target").expr, input("up").expr, input("zoom").expr, input("center").expr);
+                let v = format!("ng{}", self.values);
+                self.values += 1;
+                self.code.push_str(&format!("    let {v}={expr};\n"));
+                for (port, ty, field) in [("position",ValueType::Vec2,"xy"),("depth",ValueType::Float,"z"),("visible",ValueType::Bool,"w>0.0")] {
+                    self.put(node,port,ty,format!("{v}.{field}"),None,false);
+                }
+            }
+            Atan2 => {
+                let (y,x) = (input("y").expr,input("x").expr);
+                self.put(node,"radians",ValueType::Float,format!("atan2({y},select({x},1.0,{x}==0.0&&{y}==0.0))"),None,false);
+                let angle=&self.symbols[&PortRef::new(&node.id,"radians")].expr;
+                self.put(node,"angle",ValueType::Float,format!("({angle}*57.29577951308232)"),None,false);
+            }
+            SplitVec2 | SplitVec3 => {
+                let value=input("value").expr;
+                let components=if matches!(node.operation,SplitVec2) {2} else {3};
+                for port in ["x","y","z"].iter().take(components) {
+                    self.put(node,port,ValueType::Float,format!("({value}).{port}"),None,false);
+                }
+            }
+            Text { image, .. } | GlyphAt { image, .. } => {
+                let atlas = &self.document.images[image];
+                let index = match &node.operation {
+                    GlyphAt { text, index_mode: GlyphIndexMode::Normalized, .. } => {
+                        let count = text.chars().count().max(1);
+                        let index = input("index").expr;
+                        Some(format!("clamp(floor(clamp({index},0.0,1.0)*{count}.0),0.0,{}.0)", count - 1))
+                    }
+                    GlyphAt { .. } => Some(input("index").expr),
+                    _ => None,
+                };
+                let expression = crate::text::distance_expression(
+                    node, atlas, &input("position").expr, &input("center").expr,
+                    &input("size").expr, index.as_deref(),
+                );
+                self.samples += 3;
+                self.put(node, "distance", ValueType::DistancePixels, expression, None, true);
+                let distance = &self.symbols[&PortRef::new(&node.id, "distance")].expr;
+                self.put(node, "coverage", ValueType::Float, format!("ng_glyph_coverage({distance})"), None, false);
+                if let GlyphAt { text, .. } = &node.operation {
+                    let count = text.chars().count();
+                    self.put(node, "count", ValueType::Float, format!("{count}.0"), None, false);
+                }
+            }
+            SdfGlow => {
+                let d=input("distance").expr;
+                let r=input("radius").expr;
+                let strength=input("intensity").expr;
+                self.put(node,"coverage",ValueType::Float,format!("select(0.0,clamp(max({strength},0.0)*exp2(-4.0*max({d},0.0)/max({r},0.0001)),0.0,1.0),{r}>0.0)"),None,false);
+            }
+            ColorRamp { mode } => {
+                let mode=match mode {FalloffMode::Linear=>0, FalloffMode::Smooth=>1, FalloffMode::Step=>2};
+                self.put(node,"color",ValueType::Color,format!("ng_ramp({},{},{},{},{},{},{},{mode}u)",input("factor").expr,input("color_a").expr,input("color_b").expr,input("color_c").expr,input("color_d").expr,input("stop_b").expr,input("stop_c").expr),None,false);
+            }
             SplitColor => {
                 let c = input("color").expr;
                 for channel in ["r", "g", "b", "a"] {
@@ -1673,6 +1968,157 @@ impl<'a> Builder<'a> {
                     false,
                 );
             }
+            Mirror => {
+                let p = input("coordinate").expr;
+                let pivot = input("pivot").expr;
+                let mirror_x = input("mirror_x").expr;
+                let mirror_y = input("mirror_y").expr;
+                self.put(
+                    node,
+                    "coordinate",
+                    ValueType::Vec2,
+                    format!(
+                        "vec2<f32>(select({p}.x,{pivot}.x+abs({p}.x-{pivot}.x),{mirror_x}),select({p}.y,{pivot}.y+abs({p}.y-{pivot}.y),{mirror_y}))"
+                    ),
+                    None,
+                    false,
+                );
+            }
+            PolarRepeat => {
+                let result = format!("ng_polar_repeat({},{},{},{})", input("coordinate").expr, input("center").expr, input("segments").expr, input("rotation").expr);
+                let variable = format!("ng{}", self.values);
+                self.values += 1;
+                self.code.push_str(&format!("    let {variable}:ng_polar_result={result};\n"));
+                for (port, field) in [
+                    ("coordinate", "coordinate"),
+                    ("index", "index"),
+                    ("count", "count"),
+                ] {
+                    self.symbols.insert(PortRef::new(&node.id, port), Symbol {
+                        expr: format!("{variable}.{field}"),
+                        constant: None,
+                        image: None,
+                    });
+                }
+            }
+            Tile => {
+                let result = format!("ng_tile({},{},fx.size.xy)", input("coordinate").expr, input("grid_count").expr);
+                let variable = format!("ng{}", self.values);
+                self.values += 1;
+                self.code.push_str(&format!("    let {variable}:ng_tile_result={result};\n"));
+                for (port, field) in [
+                    ("coordinate", "coordinate"),
+                    ("cell", "cell"),
+                    ("index", "index"),
+                    ("count", "count"),
+                ] {
+                    self.symbols.insert(PortRef::new(&node.id, port), Symbol {
+                        expr: format!("{variable}.{field}"),
+                        constant: None,
+                        image: None,
+                    });
+                }
+            }
+            IndexContext => {
+                let grid = input("grid_count").expr;
+                let cell = if self.incoming.contains_key(&PortRef::new(&node.id, "cell")) {
+                    input("cell").expr
+                } else {
+                    format!("floor({}/max(fx.size.xy,vec2<f32>(1.0e-6))*clamp(floor(abs({grid})+vec2<f32>(0.5)),vec2<f32>(1.0),vec2<f32>(4096.0)))", input("position").expr)
+                };
+                let result = if self.incoming.contains_key(&PortRef::new(&node.id, "index")) {
+                    format!("ng_index_repeat({}, {}, {cell}, {grid})", input("index").expr, input("count").expr)
+                } else {
+                    format!("ng_index_context({cell},{grid})")
+                };
+                let variable = format!("ng{}", self.values);
+                self.values += 1;
+                self.code.push_str(&format!("    let {variable}:ng_index_result={result};\n"));
+                for (port, field) in [
+                    ("cell", "cell"),
+                    ("index", "index"),
+                    ("count", "count"),
+                    ("progress", "progress"),
+                ] {
+                    self.symbols.insert(PortRef::new(&node.id, port), Symbol {
+                        expr: format!("{variable}.{field}"),
+                        constant: None,
+                        image: None,
+                    });
+                }
+            }
+            Stagger => self.put(
+                node,
+                "time",
+                ValueType::Float,
+                format!("({}-{}*{})", input("time").expr, input("index").expr, input("delay").expr),
+                None,
+                false,
+            ),
+            Random => {
+                let (lo, hi) = (input("minimum").expr, input("maximum").expr);
+                let (index, seed) = (input("index").expr, input("seed").expr);
+                for (lane, port) in ["value", "value_b", "value_c", "value_d"].iter().enumerate() {
+                    self.put(node, port, ValueType::Float, format!("mix({lo},{hi},ng_random({index},{seed},{lane}u))"), None, false);
+                }
+            }
+            Oscillator { mode } => {
+                let mode = match mode {
+                    OscillatorMode::Sine => 0,
+                    OscillatorMode::Triangle => 1,
+                    OscillatorMode::Saw => 2,
+                    OscillatorMode::Square => 3,
+                };
+                self.put(
+                    node,
+                    "value",
+                    ValueType::Float,
+                    format!("ng_oscillator({},{},{},{},{},{mode}u)", input("time").expr, input("frequency").expr, input("phase").expr, input("amplitude").expr, input("offset").expr),
+                    None,
+                    false,
+                );
+            }
+            Falloff { mode } => {
+                let mode = match mode {
+                    FalloffMode::Linear => 0,
+                    FalloffMode::Smooth => 1,
+                    FalloffMode::Step => 2,
+                };
+                self.put(
+                    node,
+                    "factor",
+                    ValueType::Float,
+                    format!("ng_falloff({},{},{},{mode}u)", input("distance").expr, input("start").expr, input("end").expr),
+                    None,
+                    false,
+                );
+            }
+            Compare { mode } => {
+                let operator = match mode {
+                    CompareMode::Equal => "==",
+                    CompareMode::NotEqual => "!=",
+                    CompareMode::Less => "<",
+                    CompareMode::LessEqual => "<=",
+                    CompareMode::Greater => ">",
+                    CompareMode::GreaterEqual => ">=",
+                };
+                self.put(
+                    node,
+                    "value",
+                    ValueType::Bool,
+                    format!("({} {operator} {})", input("a").expr, input("b").expr),
+                    None,
+                    false,
+                );
+            }
+            SwitchTime => self.put(
+                node,
+                "value",
+                ValueType::Float,
+                format!("select({},{},{}<{})", input("after").expr, input("before").expr, input("time").expr, input("switch_time").expr),
+                None,
+                false,
+            ),
             Gradient { mode } => {
                 let mode = match mode {
                     GradientMode::Linear => 0,
@@ -1730,6 +2176,30 @@ impl<'a> Builder<'a> {
                     input("center").expr,
                     input("radius").expr
                 ),
+                None,
+                false,
+            ),
+            SdfArc => self.put(
+                node,
+                "distance",
+                ValueType::DistancePixels,
+                format!("ng_arc({}-{},{},{},{},{})", input("position").expr, input("center").expr, input("radius").expr, input("start_angle").expr, input("end_angle").expr, input("width").expr),
+                None,
+                false,
+            ),
+            SdfTriangle => self.put(
+                node,
+                "distance",
+                ValueType::DistancePixels,
+                format!("ng_polygon(ng_rotate2({}-{},-{}*0.017453292519943295),{},3.0)", input("position").expr, input("center").expr, input("rotation").expr, input("radius").expr),
+                None,
+                false,
+            ),
+            SdfPolygon => self.put(
+                node,
+                "distance",
+                ValueType::DistancePixels,
+                format!("ng_polygon(ng_rotate2({}-{},-{}*0.017453292519943295),{}, {})", input("position").expr, input("center").expr, input("rotation").expr, input("radius").expr, input("sides").expr),
                 None,
                 false,
             ),
@@ -1856,6 +2326,7 @@ fn math_expr(op: MathOp, ty: ValueType, args: &BTreeMap<&str, Symbol>) -> String
             get("b")
         ),
         Divide => format!("ng_div{}({}, {})", ty.dimensions(), get("a"), get("b")),
+        Modulo => format!("ng_mod{}({}, {})", ty.dimensions(), get("a"), get("b")),
         Min | Max | Dot => format!(
             "{}({}, {})",
             match op {
@@ -1939,6 +2410,14 @@ fn fold_math(op: MathOp, ty: ValueType, args: &BTreeMap<&str, Symbol>) -> Option
                     at("a", i) / at("b", i)
                 }
             }
+            Modulo => {
+                let divisor = at("b", i).abs();
+                if divisor <= DIV_EPSILON {
+                    0.0
+                } else {
+                    at("a", i) - (at("a", i) / divisor).floor() * divisor
+                }
+            }
             Min => at("a", i).min(at("b", i)),
             Max => at("a", i).max(at("b", i)),
             Abs => at("value", i).abs(),
@@ -1975,7 +2454,7 @@ fn fold_math(op: MathOp, ty: ValueType, args: &BTreeMap<&str, Symbol>) -> Option
 fn helpers(alpha: AlphaMode) -> String {
     let mut code = String::new();
     for (n, ty) in [(1, "f32"), (2, "vec2<f32>"), (3, "vec3<f32>")] {
-        code.push_str(&format!("fn ng_div{n}(a:{ty},b:{ty})->{ty}{{let d=select(max(b,{ty}(1.0e-6)),min(b,{ty}(-1.0e-6)),b<{ty}(0.0));return select(a/d,{ty}(0.0),abs(b)<={ty}(1.0e-6));}}\nfn ng_smooth{n}(a:{ty},b:{ty},v:{ty})->{ty}{{let lo=min(a,b);let hi=max(a,b);let t=clamp((v-lo)/max(hi-lo,{ty}(1.0e-6)),{ty}(0.0),{ty}(1.0));return select(t*t*({ty}(3.0)-{ty}(2.0)*t),select({ty}(0.0),{ty}(1.0),v>=lo),hi-lo<={ty}(1.0e-6));}}\n"));
+        code.push_str(&format!("fn ng_div{n}(a:{ty},b:{ty})->{ty}{{let d=select(max(b,{ty}(1.0e-6)),min(b,{ty}(-1.0e-6)),b<{ty}(0.0));return select(a/d,{ty}(0.0),abs(b)<={ty}(1.0e-6));}}\nfn ng_mod{n}(a:{ty},b:{ty})->{ty}{{let d=max(abs(b),{ty}(1.0e-6));return select(a-floor(a/d)*d,{ty}(0.0),abs(b)<={ty}(1.0e-6));}}\nfn ng_smooth{n}(a:{ty},b:{ty},v:{ty})->{ty}{{let lo=min(a,b);let hi=max(a,b);let t=clamp((v-lo)/max(hi-lo,{ty}(1.0e-6)),{ty}(0.0),{ty}(1.0));return select(t*t*({ty}(3.0)-{ty}(2.0)*t),select({ty}(0.0),{ty}(1.0),v>=lo),hi-lo<={ty}(1.0e-6));}}\n"));
     }
     code.push_str(if alpha==AlphaMode::Premultiplied{"fn ng_to_straight(c:vec4<f32>)->vec4<f32>{return straight(c);}\nfn ng_from_straight(c:vec4<f32>)->vec4<f32>{return vec4<f32>(c.rgb*c.a,c.a);}\n"}else{"fn ng_to_straight(c:vec4<f32>)->vec4<f32>{return c;}\nfn ng_from_straight(c:vec4<f32>)->vec4<f32>{return c;}\n"});
     code.push_str(r#"fn ng_rounded_rect(p:vec2<f32>,half_size:vec2<f32>,radius:f32)->f32{let h=max(half_size,vec2<f32>(0.0));let r=clamp(radius,0.0,min(h.x,h.y));let q=abs(p)-h+vec2<f32>(r);return length(max(q,vec2<f32>(0.0)))+min(max(q.x,q.y),0.0)-r;}

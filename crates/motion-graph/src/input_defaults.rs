@@ -70,7 +70,7 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
                     add("value", typed(0.5));
                 }
                 _ => {
-                    let identity = if matches!(operation, Multiply | Divide) {
+                    let identity = if matches!(operation, Multiply | Divide | Modulo) {
                         1.
                     } else {
                         0.
@@ -102,9 +102,113 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
         NodeOp::ColorMath {
             operation: ColorOp::Mix,
         } => add("factor", InputValue::Float(0.5)),
-        NodeOp::SdfCircle | NodeOp::SdfRoundedRectangle => {
+        NodeOp::Transform2D => {
+            add("translation", InputValue::Vec2([0., 0.]));
+            add("pivot", InputValue::Vec2([0., 0.]));
+            add("scale", InputValue::Vec2([1., 1.]));
+            add("rotation", InputValue::Float(0.));
+        }
+        NodeOp::Atan2 => {
+            add("y", InputValue::Float(0.));
+            add("x", InputValue::Float(1.));
+        }
+        NodeOp::Text { .. } | NodeOp::GlyphAt { .. } => {
+            add("center", InputValue::Vec2([0., 0.]));
+            add("size", InputValue::Float(64.));
+            if matches!(operation, NodeOp::GlyphAt { .. }) {
+                add("index", InputValue::Float(0.));
+            }
+        }
+        NodeOp::SdfGlow => {
+            add("radius", InputValue::Float(12.));
+            add("intensity", InputValue::Float(1.));
+        }
+        NodeOp::ColorRamp { .. } => {
+            add("factor", InputValue::Float(0.5));
+            add("color_a", InputValue::Color([0.95, 0.04, 0.12, 1.]));
+            add("color_b", InputValue::Color([0.05, 0.95, 0.36, 1.]));
+            add("color_c", InputValue::Color([0.1, 0.32, 1., 1.]));
+            add("color_d", InputValue::Color([1., 1., 1., 1.]));
+            add("stop_b", InputValue::Float(0.33333334));
+            add("stop_c", InputValue::Float(0.6666667));
+        }
+        NodeOp::Transform3D => {
+            add("translation", InputValue::Vec3([0., 0., 0.]));
+            add("pivot", InputValue::Vec3([0., 0., 0.]));
+            add("scale", InputValue::Vec3([1., 1., 1.]));
+            add("rotation", InputValue::Vec3([0., 0., 0.]));
+        }
+        NodeOp::Project3D => {
+            add("camera", InputValue::Vec3([0., 0., -1000.]));
+            add("target", InputValue::Vec3([0., 0., 0.]));
+            add("up", InputValue::Vec3([0., -1., 0.]));
+            add("zoom", InputValue::Float(1000.));
+            add("center", InputValue::Vec2([0., 0.]));
+        }
+        NodeOp::Mirror => {
+            add("pivot", InputValue::Vec2([0.; 2]));
+            add("mirror_x", InputValue::Bool(true));
+            add("mirror_y", InputValue::Bool(false));
+        }
+        NodeOp::PolarRepeat => {
+            add("center", InputValue::Vec2([0.; 2]));
+            add("segments", InputValue::Float(6.));
+            add("rotation", InputValue::Float(0.));
+        }
+        NodeOp::Tile => add("grid_count", InputValue::Vec2([4.; 2])),
+        NodeOp::IndexContext => {
+            add("position", InputValue::Vec2([0.; 2]));
+            add("cell", InputValue::Vec2([0.; 2]));
+            add("grid_count", InputValue::Vec2([4.; 2]));
+            add("index", InputValue::Float(0.));
+            add("count", InputValue::Float(1.));
+        }
+        NodeOp::Stagger => {
+            add("time", InputValue::Float(0.));
+            add("index", InputValue::Float(0.));
+            add("delay", InputValue::Float(1. / 24.));
+        }
+        NodeOp::Random => {
+            add("index", InputValue::Float(0.));
+            add("seed", InputValue::Float(0.));
+            add("minimum", InputValue::Float(0.));
+            add("maximum", InputValue::Float(1.));
+        }
+        NodeOp::Oscillator { .. } => {
+            add("time", InputValue::Float(0.));
+            add("frequency", InputValue::Float(1.));
+            add("phase", InputValue::Float(0.));
+            add("amplitude", InputValue::Float(1.));
+            add("offset", InputValue::Float(0.));
+        }
+        NodeOp::Falloff { .. } => {
+            add("start", InputValue::Float(0.));
+            add("end", InputValue::Float(100.));
+        }
+        NodeOp::Compare { .. } => {
+            add("a", InputValue::Float(0.));
+            add("b", InputValue::Float(0.));
+        }
+        NodeOp::SwitchTime => {
+            add("time", InputValue::Float(0.));
+            add("switch_time", InputValue::Float(0.));
+            add("before", InputValue::Float(0.));
+            add("after", InputValue::Float(1.));
+        }
+        NodeOp::SdfCircle | NodeOp::SdfArc | NodeOp::SdfTriangle | NodeOp::SdfPolygon | NodeOp::SdfRoundedRectangle => {
             add("center", InputValue::Vec2([0.; 2]));
             add("radius", InputValue::Float(18.));
+            if matches!(operation, NodeOp::SdfArc) {
+                add("start_angle", InputValue::Float(0.));
+                add("end_angle", InputValue::Float(90.));
+                add("width", InputValue::Float(4.));
+            }
+            if matches!(operation, NodeOp::SdfTriangle | NodeOp::SdfPolygon) {
+                add("rotation", InputValue::Float(0.));
+            }
+            if matches!(operation, NodeOp::SdfPolygon) {
+                add("sides", InputValue::Float(6.));
+            }
             if matches!(operation, NodeOp::SdfRoundedRectangle) {
                 add("half_size", InputValue::Vec2([18.; 2]));
             }

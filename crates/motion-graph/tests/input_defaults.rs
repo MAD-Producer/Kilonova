@@ -317,11 +317,24 @@ fn authoring_defaults_match_their_ports_and_leave_context_inputs_required() {
             operation: ColorOp::Mix,
         },
         NodeOp::SdfCircle,
+        NodeOp::SdfArc,
+        NodeOp::SdfTriangle,
+        NodeOp::SdfPolygon,
         NodeOp::SdfRoundedRectangle,
         NodeOp::SdfLine,
         NodeOp::SdfCapsule,
         NodeOp::SdfSmoothUnion,
         NodeOp::SdfStroke,
+        NodeOp::Mirror,
+        NodeOp::PolarRepeat,
+        NodeOp::Tile,
+        NodeOp::IndexContext,
+        NodeOp::Stagger,
+        NodeOp::Random,
+        NodeOp::Oscillator { mode: OscillatorMode::Sine },
+        NodeOp::Falloff { mode: FalloffMode::Smooth },
+        NodeOp::Compare { mode: CompareMode::Greater },
+        NodeOp::SwitchTime,
     ];
     for operation in [
         MathOp::Add,
@@ -342,6 +355,7 @@ fn authoring_defaults_match_their_ports_and_leave_context_inputs_required() {
         MathOp::Dot,
         MathOp::Length,
         MathOp::Normalize,
+        MathOp::Modulo,
     ] {
         for value_type in [ValueType::Float, ValueType::Vec2, ValueType::Vec3] {
             if value_type == ValueType::Float
@@ -360,7 +374,12 @@ fn authoring_defaults_match_their_ports_and_leave_context_inputs_required() {
         node.input_defaults = authoring_input_defaults(&node.operation);
         assert!(!node.input_defaults.is_empty());
         node_ports(&node, &[]).unwrap();
-        for port in ["position", "distance", "image", "uv"] {
+        let explicit_inputs: &[&str] = if matches!(node.operation, NodeOp::IndexContext) {
+            &["distance", "image", "uv"]
+        } else {
+            &["position", "distance", "image", "uv"]
+        };
+        for &port in explicit_inputs {
             assert!(!node.input_defaults.contains_key(port));
         }
     }

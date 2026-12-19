@@ -266,6 +266,7 @@ fn every_n1_node_and_dynamic_math_variant_compiles_to_validated_wgsl_and_gles300
             MathOp::Dot,
             MathOp::Length,
             MathOp::Normalize,
+            MathOp::Modulo,
         ] {
             if ty != ValueType::Float
                 || !matches!(op, MathOp::Dot | MathOp::Length | MathOp::Normalize)
@@ -277,6 +278,41 @@ fn every_n1_node_and_dynamic_math_variant_compiles_to_validated_wgsl_and_gles300
             }
         }
     }
+    operations.extend([
+        NodeOp::Mirror,
+        NodeOp::PolarRepeat,
+        NodeOp::Tile,
+        NodeOp::IndexContext,
+        NodeOp::Stagger,
+        NodeOp::Random,
+        NodeOp::Oscillator { mode: OscillatorMode::Sine },
+        NodeOp::Oscillator { mode: OscillatorMode::Triangle },
+        NodeOp::Oscillator { mode: OscillatorMode::Saw },
+        NodeOp::Oscillator { mode: OscillatorMode::Square },
+        NodeOp::Falloff { mode: FalloffMode::Linear },
+        NodeOp::Falloff { mode: FalloffMode::Smooth },
+        NodeOp::Falloff { mode: FalloffMode::Step },
+        NodeOp::Compare { mode: CompareMode::Equal },
+        NodeOp::Compare { mode: CompareMode::NotEqual },
+        NodeOp::Compare { mode: CompareMode::Less },
+        NodeOp::Compare { mode: CompareMode::LessEqual },
+        NodeOp::Compare { mode: CompareMode::Greater },
+        NodeOp::Compare { mode: CompareMode::GreaterEqual },
+        NodeOp::SwitchTime,
+        NodeOp::Transform2D,
+        NodeOp::Transform3D,
+        NodeOp::Project3D,
+        NodeOp::Atan2,
+        NodeOp::SplitVec2,
+        NodeOp::SplitVec3,
+        NodeOp::ColorRamp { mode: FalloffMode::Linear },
+        NodeOp::ColorRamp { mode: FalloffMode::Smooth },
+        NodeOp::ColorRamp { mode: FalloffMode::Step },
+        NodeOp::SdfGlow,
+        NodeOp::SdfArc,
+        NodeOp::SdfTriangle,
+        NodeOp::SdfPolygon,
+    ]);
     for operation in operations {
         let description = format!("{operation:?}");
         let graph = graph_for(operation);
@@ -294,6 +330,28 @@ fn every_n1_node_and_dynamic_math_variant_compiles_to_validated_wgsl_and_gles300
     });
     premult.alpha_mode = AlphaMode::Premultiplied;
     compile(&premult, &CompileOptions::default()).unwrap();
+}
+
+#[test]
+fn arc_and_modulo_share_one_scalar_modulo_helper() {
+    let arc = compile(&graph_for(NodeOp::SdfArc), &CompileOptions::default()).unwrap();
+    let modulo = compile(
+        &graph_for(NodeOp::Math {
+            operation: MathOp::Modulo,
+            value_type: ValueType::Float,
+        }),
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    for source in [&arc.source, &modulo.source] {
+        assert_eq!(
+            source
+                .lines()
+                .filter(|line| line.starts_with("fn ng_mod1("))
+                .count(),
+            1
+        );
+    }
 }
 
 #[test]

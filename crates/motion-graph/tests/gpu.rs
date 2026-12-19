@@ -16,6 +16,8 @@ mod blend_gpu;
 mod compact_examples_gpu;
 #[path = "support/uv_mapping_fixture.rs"]
 mod uv_mapping_fixture;
+#[path = "support/nodes_gpu.rs"]
+mod nodes_gpu;
 
 #[test]
 #[cfg_attr(not(feature = "gpu-tests"), ignore = "requires an actual GPU")]

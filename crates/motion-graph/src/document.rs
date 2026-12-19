@@ -72,6 +72,32 @@ pub enum MathOp {
     Dot,
     Length,
     Normalize,
+    Modulo,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompareMode {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OscillatorMode {
+    Sine,
+    Triangle,
+    Saw,
+    Square,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FalloffMode {
+    Linear,
+    Smooth,
+    Step,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +125,22 @@ pub enum NoiseMode {
     Perlin,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlyphIndexMode {
+    #[default]
+    Integer,
+    Normalized,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NodeOp {
@@ -122,6 +164,19 @@ pub enum NodeOp {
     },
     ImageAsset {
         image: String,
+    },
+    Text {
+        text: String,
+        font: String,
+        align: TextAlign,
+        image: String,
+    },
+    GlyphAt {
+        text: String,
+        font: String,
+        image: String,
+        #[serde(default)]
+        index_mode: GlyphIndexMode,
     },
     SampleImage {
         coordinates: SampleCoordinates,
@@ -165,6 +220,33 @@ pub enum NodeOp {
         mode: NoiseMode,
         octaves: u8,
     },
+    #[serde(rename = "transform_2d")]
+    Transform2D,
+    Atan2,
+    SplitVec2,
+    SplitVec3,
+    SdfGlow,
+    ColorRamp { mode: FalloffMode },
+    #[serde(rename = "transform_3d")]
+    Transform3D,
+    #[serde(rename = "project_3d")]
+    Project3D,
+    Mirror,
+    PolarRepeat,
+    Tile,
+    IndexContext,
+    Stagger,
+    Random,
+    Oscillator {
+        mode: OscillatorMode,
+    },
+    Falloff {
+        mode: FalloffMode,
+    },
+    Compare {
+        mode: CompareMode,
+    },
+    SwitchTime,
     Blend {
         mode: ColorBlendMode,
     },
@@ -173,6 +255,9 @@ pub enum NodeOp {
         value_type: ValueType,
     },
     SdfCircle,
+    SdfArc,
+    SdfTriangle,
+    SdfPolygon,
     SdfRoundedRectangle,
     SdfLine,
     SdfCapsule,
@@ -202,6 +287,8 @@ impl NodeOp {
             Self::UvMapping => "uv_mapping",
             Self::Image { .. } => "image",
             Self::ImageAsset { .. } => "image_asset",
+            Self::Text { .. } => "text",
+            Self::GlyphAt { .. } => "glyph_at",
             Self::SampleImage { .. } => "sample_image",
             Self::Float { .. } => "float",
             Self::Vec2 { .. } => "vec2",
@@ -218,10 +305,31 @@ impl NodeOp {
             Self::ColorMath { .. } => "color_math",
             Self::Gradient { .. } => "gradient",
             Self::Noise { .. } => "noise",
+            Self::Transform2D => "transform_2d",
+            Self::Atan2 => "atan2",
+            Self::SplitVec2 => "split_vec2",
+            Self::SplitVec3 => "split_vec3",
+            Self::SdfGlow => "sdf_glow",
+            Self::ColorRamp { .. } => "color_ramp",
+            Self::Transform3D => "transform_3d",
+            Self::Project3D => "project_3d",
+            Self::Mirror => "mirror",
+            Self::PolarRepeat => "polar_repeat",
+            Self::Tile => "tile",
+            Self::IndexContext => "index_context",
+            Self::Stagger => "stagger",
+            Self::Random => "random",
+            Self::Oscillator { .. } => "oscillator",
+            Self::Falloff { .. } => "falloff",
+            Self::Compare { .. } => "compare",
+            Self::SwitchTime => "switch_time",
             Self::Blend { .. } => "blend",
             Self::ApplyMask => "apply_mask",
             Self::Select { .. } => "select",
             Self::SdfCircle => "sdf_circle",
+            Self::SdfArc => "sdf_arc",
+            Self::SdfTriangle => "sdf_triangle",
+            Self::SdfPolygon => "sdf_polygon",
             Self::SdfRoundedRectangle => "sdf_rounded_rectangle",
             Self::SdfLine => "sdf_line",
             Self::SdfCapsule => "sdf_capsule",
@@ -248,6 +356,8 @@ impl NodeOp {
             Self::UvMapping => ("UV 映射", "UV Mapping"),
             Self::Image { .. } => ("图层图像", "Image"),
             Self::ImageAsset { .. } => ("图像资源", "Image Asset"),
+            Self::Text { .. } => ("文本", "Text"),
+            Self::GlyphAt { .. } => ("按索引取字形", "Glyph At"),
             Self::SampleImage { .. } => ("采样图像", "Sample Image"),
             Self::Float { .. } => ("浮点常量", "Float"),
             Self::Vec2 { .. } => ("二维向量", "Vector 2"),
@@ -264,10 +374,31 @@ impl NodeOp {
             Self::ColorMath { .. } => ("颜色运算", "Color Math"),
             Self::Gradient { .. } => ("渐变", "Gradient"),
             Self::Noise { .. } => ("噪声", "Noise"),
+            Self::Transform2D => ("像素变换", "Transform 2D"),
+            Self::Atan2 => ("极角", "Atan2"),
+            Self::SplitVec2 => ("拆分二维向量", "Split Vector 2"),
+            Self::SplitVec3 => ("拆分三维向量", "Split Vector 3"),
+            Self::SdfGlow => ("距离场发光", "SDF Glow"),
+            Self::ColorRamp { .. } => ("多色色阶", "Color Ramp"),
+            Self::Transform3D => ("三维变换", "Transform 3D"),
+            Self::Project3D => ("透视投影", "Perspective Projection"),
+            Self::Mirror => ("镜像", "Mirror"),
+            Self::PolarRepeat => ("极坐标重复", "Polar Repeat"),
+            Self::Tile => ("网格重复", "Tile"),
+            Self::IndexContext => ("索引上下文", "Index Context"),
+            Self::Stagger => ("错帧", "Stagger"),
+            Self::Random => ("随机", "Random"),
+            Self::Oscillator { .. } => ("振荡器", "Oscillator"),
+            Self::Falloff { .. } => ("衰减", "Falloff"),
+            Self::Compare { .. } => ("比较", "Compare"),
+            Self::SwitchTime => ("时间切换", "Switch (Time)"),
             Self::Blend { .. } => ("颜色合成", "Blend"),
             Self::ApplyMask => ("应用覆盖率", "Apply Mask"),
             Self::Select { .. } => ("选择", "Select"),
             Self::SdfCircle => ("SDF圆", "SDF Circle"),
+            Self::SdfArc => ("SDF圆弧", "SDF Arc"),
+            Self::SdfTriangle => ("SDF三角形", "SDF Triangle"),
+            Self::SdfPolygon => ("SDF多边形", "SDF Polygon"),
             Self::SdfRoundedRectangle => ("SDF圆角矩形", "SDF Rounded Rectangle"),
             Self::SdfLine => ("SDF线段", "SDF Line"),
             Self::SdfCapsule => ("SDF胶囊", "SDF Capsule"),
@@ -538,6 +669,8 @@ impl GraphDocument {
                         "uv_mapping",
                         "image",
                         "image_asset",
+                        "text",
+                        "glyph_at",
                         "sample_image",
                         "float",
                         "vec2",
@@ -554,10 +687,31 @@ impl GraphDocument {
                         "color_math",
                         "gradient",
                         "noise",
+                        "transform_2d",
+                        "atan2",
+                        "split_vec2",
+                        "split_vec3",
+                        "sdf_glow",
+                        "color_ramp",
+                        "transform_3d",
+                        "project_3d",
+                        "mirror",
+                        "polar_repeat",
+                        "tile",
+                        "index_context",
+                        "stagger",
+                        "random",
+                        "oscillator",
+                        "falloff",
+                        "compare",
+                        "switch_time",
                         "blend",
                         "apply_mask",
                         "select",
                         "sdf_circle",
+                        "sdf_arc",
+                        "sdf_triangle",
+                        "sdf_polygon",
                         "sdf_rounded_rectangle",
                         "sdf_line",
                         "sdf_capsule",

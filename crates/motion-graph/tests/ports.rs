@@ -62,6 +62,66 @@ fn known_coordinates_have_units_but_numeric_vectors_remain_generic() {
 }
 
 #[test]
+fn repeat_and_animation_nodes_publish_distinct_port_semantics() {
+    let specs = |operation| {
+        let mut node = Node::new("node", operation);
+        node.input_defaults = authoring_input_defaults(&node.operation);
+        node_port_specs(&node, &[]).unwrap()
+    };
+    let tile = specs(NodeOp::Tile);
+    assert_eq!(tile.inputs["coordinate"].semantic, PortSemantic::PositionPixels);
+    assert_eq!(tile.inputs["grid_count"].semantic, PortSemantic::Count);
+    assert_eq!(tile.outputs["cell"].semantic, PortSemantic::CellIndex);
+    assert_eq!(tile.outputs["index"].semantic, PortSemantic::Index);
+    assert_eq!(tile.outputs["count"].semantic, PortSemantic::Count);
+    let polar = specs(NodeOp::PolarRepeat);
+    assert_eq!(polar.inputs["rotation"].semantic, PortSemantic::Angle);
+    assert_eq!(polar.outputs["index"].semantic, PortSemantic::Index);
+    let glyph = |index_mode| specs(NodeOp::GlyphAt {
+        text: "AB".into(),
+        font: "IBM Plex Mono".into(),
+        image: "atlas".into(),
+        index_mode,
+    });
+    let integer_glyph = glyph(GlyphIndexMode::Integer);
+    let normalized_glyph = glyph(GlyphIndexMode::Normalized);
+    assert_eq!(integer_glyph.inputs["index"].semantic, PortSemantic::Index);
+    assert_eq!(normalized_glyph.inputs["index"].semantic, PortSemantic::Scalar);
+    assert!(normalized_glyph.inputs["index"].description.contains("0 选择第一个"));
+    let random = specs(NodeOp::Random);
+    assert!(ports_compatible(&random.outputs["value"], &normalized_glyph.inputs["index"]));
+    let legacy: NodeOp = serde_json::from_value(serde_json::json!({
+        "kind":"glyph_at","text":"AB","font":"IBM Plex Mono","image":"atlas"
+    })).unwrap();
+    assert!(matches!(legacy,NodeOp::GlyphAt { index_mode: GlyphIndexMode::Integer, .. }));
+    let context = specs(NodeOp::IndexContext);
+    assert_eq!(context.inputs["position"].semantic, PortSemantic::PositionPixels);
+    assert_eq!(context.inputs["cell"].semantic, PortSemantic::CellIndex);
+    assert_eq!(context.inputs["index"].semantic, PortSemantic::Index);
+    assert_eq!(context.inputs["count"].semantic, PortSemantic::Count);
+    assert_eq!(context.outputs["progress"].semantic, PortSemantic::Scalar);
+    let stagger = specs(NodeOp::Stagger);
+    assert_eq!(stagger.inputs["time"].semantic, PortSemantic::Seconds);
+    assert_eq!(stagger.inputs["delay"].semantic, PortSemantic::Seconds);
+    assert_eq!(stagger.outputs["time"].semantic, PortSemantic::Seconds);
+    let oscillator = specs(NodeOp::Oscillator { mode: OscillatorMode::Sine });
+    assert_eq!(oscillator.inputs["phase"].semantic, PortSemantic::Angle);
+    let polygon = specs(NodeOp::SdfPolygon);
+    assert_eq!(polygon.inputs["sides"].semantic, PortSemantic::Count);
+    assert_eq!(polygon.inputs["rotation"].semantic, PortSemantic::Angle);
+    assert!(polar.outputs["coordinate"].description.contains("折叠"));
+    assert!(tile.outputs["index"].description.contains("行优先"));
+    assert!(context.outputs["progress"].description.contains("归一化"));
+    assert!(context.inputs["index"].description.contains("Polar Repeat"));
+    assert!(specs(NodeOp::Random).outputs["value"]
+        .description
+        .contains("不随时间"));
+    assert!(port_semantics_compatible(PortSemantic::Scalar, PortSemantic::Angle));
+    assert!(port_semantics_compatible(PortSemantic::Angle, PortSemantic::Scalar));
+    assert!(!port_semantics_compatible(PortSemantic::Seconds, PortSemantic::Angle));
+}
+
+#[test]
 fn authoring_validation_and_compilation_share_known_coordinate_rejection() {
     let mut graph = demo_graph();
     graph.nodes.push(Node::new("uv", NodeOp::Uv));
