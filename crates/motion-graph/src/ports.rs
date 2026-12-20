@@ -1183,7 +1183,7 @@ pub fn node_description(operation: &NodeOp) -> (&'static str, &'static str) {
         NodeOp::Blur { .. } => ("高斯半径 0–12 像素。方向按角度，径向按中心 UV。","Gaussian radius 0–12 px, directional angle or radial UV center."),
         NodeOp::Morphology { .. } => ("在半径 0–7 像素的圆盘内按透明度扩张或收缩。","Dilate or erode alpha over a disk of radius 0–7 px."),
         NodeOp::Convolution { .. } => ("锐化、亮度与透明度边缘检测或自定义 3×3 权重。","Sharpen, detect luma and alpha edges or set a 3×3 kernel."),
-        NodeOp::ImagePass => ("把颜色渲染为可采样图像，接图像采样或像素采样。仅可串联，最多 8 个阶段。","Render a color into a sampleable image. Chain up to eight stages."),
+        NodeOp::ImagePass => ("把颜色缓存为可重复采样的图像。支持分叉和两路合流，最多 8 个阶段。","Cache a color as a reusable image. Supports fan-out and two-way merges across up to eight stages."),
         NodeOp::ImageFeedback { .. } => ("回放上游动画，逐次平移、缩放、衰减并合成。置于首个缓存之前。外部图像和参数取当前值。","Replay procedural animation before the first image pass. External images and parameters use current values."),
         NodeOp::ColorOutput => ("输出最终的 RGBA 颜色。","Output the final RGBA color."),
         NodeOp::Unsupported{..} => ("规划功能未实现，N1 会拒绝编译并报告缺失的上下文或 ABI。","Planned capability is unimplemented; N1 rejects compilation and reports the missing context or ABI."),

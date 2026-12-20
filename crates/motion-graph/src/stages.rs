@@ -1,8 +1,14 @@
 use super::*;
-use motion_effects::{execution_template::ExecutionTemplate, MAX_PASSES};
+use motion_effects::{
+    execution_template::{ExecutionTemplate, TemplateValue},
+    MAX_PASSES,
+};
 
 pub(super) fn boundary(op: &NodeOp) -> bool {
-    matches!(op, NodeOp::ImagePass | NodeOp::Downsample { .. } | NodeOp::ImageFeedback { .. })
+    matches!(
+        op,
+        NodeOp::ImagePass | NodeOp::Downsample { .. } | NodeOp::ImageFeedback { .. }
+    )
 }
 
 pub(super) fn settings(
@@ -113,11 +119,12 @@ pub(super) fn compile(
     let root = target.map_or(plan.output_node.as_str(), |p| p.node.as_str());
     let order = crate::compiler_order::emission_order(doc, root);
     let nodes: BTreeMap<_, _> = doc.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let cuts: Vec<_> = order
+    let mut cuts: Vec<_> = order
         .iter()
         .map(String::as_str)
         .filter(|id| boundary(&nodes[id].operation))
         .collect();
+    cuts.sort_by_key(|id| !matches!(nodes[id].operation, NodeOp::ImageFeedback { .. }));
     let mut stages = Vec::new();
     for &id in &cuts {
         if let NodeOp::ImageFeedback {
@@ -196,28 +203,79 @@ pub(super) fn compile(
         ));
     }
     let mut parts = Vec::new();
-    let mut previous: Option<&str> = None;
+    let mut producers = BTreeMap::<String, u16>::new();
+    let mut routes = Vec::new();
     for stage in stages {
         if alias(stage.root) {
-            previous = Some(stage.root);
+            let edge = doc
+                .connections
+                .iter()
+                .find(|e| e.to.node == stage.root)
+                .unwrap();
+            producers.insert(stage.root.to_owned(), producers[&edge.from.node]);
             continue;
         }
         let mut view = doc.clone();
         view.connections
             .retain(|e| e.to.node == stage.root || !boundary(&nodes[e.to.node.as_str()].operation));
-        let local = crate::compiler_order::emission_order(&view, stage.root);
-        let inputs: Vec<_> = local
-            .iter()
-            .map(String::as_str)
-            .filter(|id| *id != stage.root && boundary(&nodes[id].operation))
-            .collect();
-        if inputs.as_slice() != previous.as_slice() {
+        let mut local = crate::compiler_order::emission_order(&view, stage.root);
+        local.sort_by_key(|id| {
+            !matches!(nodes[id.as_str()].operation, NodeOp::ImageFeedback { .. })
+        });
+        let mut inputs = Vec::new();
+        let mut secondary = BTreeSet::new();
+        let mut original = false;
+        for id in &local {
+            let op = &nodes[id.as_str()].operation;
+            if matches!(
+                op,
+                NodeOp::Image {
+                    source: ImageSource::Source
+                }
+            ) {
+                original = true;
+            }
+            if id == stage.root || !boundary(op) {
+                continue;
+            }
+            let producer = producers.get(id).copied().ok_or_else(|| {
+                Error::invalid(
+                    ErrorCode::InvalidValue,
+                    Some(stage.root),
+                    None,
+                    "图像反馈的输入不能依赖图像缓存",
+                )
+            })?;
+            if !inputs.contains(&producer) {
+                inputs.push(producer);
+            }
+            if producer != inputs[0] {
+                secondary.insert(id.as_str());
+            }
+        }
+        if inputs.len() + usize::from(original) > 2 {
             return Err(Error::invalid(
                 ErrorCode::InvalidValue,
                 Some(stage.root),
                 None,
-                "图像阶段只能串联，请使用紧邻的上一阶段，不能并排缓存",
+                "单个阶段最多读取两路图像（含当前图层），请将两路合成后再接图像缓存",
             ));
+        }
+        if stage.lag.is_some() && !stage.first {
+            inputs.push((parts.len() - 1) as u16);
+        }
+        let route = |i: usize| {
+            inputs
+                .get(i)
+                .map_or(TemplateValue::Input, |&id| TemplateValue::Node { id })
+        };
+        routes.push((route(0), route(1)));
+        for n in &mut view.nodes {
+            if secondary.contains(n.id.as_str()) {
+                n.operation = NodeOp::Image {
+                    source: ImageSource::Source,
+                };
+            }
         }
         parts.push(compile_stage(
             &view,
@@ -229,7 +287,7 @@ pub(super) fn compile(
             Some(&stage),
         )?);
         if stage.lag.unwrap_or(0) == 0 {
-            previous = Some(stage.root);
+            producers.insert(stage.root.to_owned(), (parts.len() - 1) as u16);
         }
     }
     let mut it = parts.into_iter();
@@ -280,6 +338,10 @@ pub(super) fn compile(
             Error::invalid(ErrorCode::Manifest, None, None, "invalid linear passes")
         })?,
     );
+    for (node, (input, source)) in def.execution.as_mut().unwrap().nodes.iter_mut().zip(routes) {
+        node.input = input;
+        node.source = source;
+    }
     graph
         .manifest
         .validate()
@@ -289,11 +351,41 @@ pub(super) fn compile(
 
 impl CompiledGraph {
     pub fn map_image_passes(
-        mut self,
+        self,
         entry: &str,
         map: impl Fn(usize, &str) -> String,
     ) -> Result<Self> {
+        self.map_image_passes_with_tail(entry, false, map)
+    }
+
+    pub fn map_image_passes_with_tail(
+        mut self,
+        entry: &str,
+        append_output: bool,
+        map: impl Fn(usize, &str) -> String,
+    ) -> Result<Self> {
         let def = &mut self.manifest.effects[0];
+        if append_output {
+            if def.passes.len() >= MAX_PASSES {
+                return Err(Error::invalid(
+                    ErrorCode::Budget,
+                    None,
+                    None,
+                    "保留画幅外原图需要额外一个阶段，总数不能超过 8",
+                ));
+            }
+            let mut pass = def.passes[0].clone();
+            pass.shader = format!("shaders/graph-{}.wgsl", def.passes.len());
+            let source = "fn graph_fx(p:vec2<f32>)->vec4<f32>{return sample_input(p);}";
+            self.resources
+                .insert(pass.shader.clone(), source.as_bytes().into());
+            def.passes.push(pass);
+            self.report.shader_bytes += source.len();
+            self.report.passes += 1;
+            self.report.graph_sample_sites += 1;
+            self.report.host_sample_sites += 1;
+            self.report.total_sample_sites += 2;
+        }
         let mut shaders = Vec::new();
         for (i, pass) in def.passes.iter_mut().enumerate() {
             let text = if i == 0 {
@@ -322,11 +414,17 @@ impl CompiledGraph {
             }
             shaders.push(shader);
         }
-        def.execution = Some(
-            ExecutionTemplate::linear(def, &shaders.iter().collect::<Vec<_>>()).ok_or_else(
-                || Error::invalid(ErrorCode::Manifest, None, None, "invalid linear passes"),
-            )?,
-        );
+        let mut template = ExecutionTemplate::linear(def, &shaders.iter().collect::<Vec<_>>())
+            .ok_or_else(|| {
+                Error::invalid(ErrorCode::Manifest, None, None, "invalid linear passes")
+            })?;
+        if let Some(old) = &def.execution {
+            for (node, prior) in template.nodes.iter_mut().zip(&old.nodes) {
+                node.input = prior.input;
+                node.source = prior.source;
+            }
+        }
+        def.execution = Some(template);
         Ok(self)
     }
 }

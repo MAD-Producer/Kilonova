@@ -708,6 +708,36 @@ fn filter_modes_compile_and_respect_budgets() {
 }
 
 #[test]
+fn branch_routes_survive_package_and_entry_remapping() {
+    use motion_effects::execution_template::TemplateValue::{Input,Node as Prior};
+    let mut doc=graph_for(NodeOp::ImagePass);
+    doc.connections.retain(|c|c.to.node!="output");
+    for (cache,sample) in [("left","a"),("right","b")] {
+        doc.nodes.push(Node::new(cache,NodeOp::ImagePass));
+        doc.nodes.push(Node::new(sample,NodeOp::SampleImage{coordinates:SampleCoordinates::Pixels}));
+        doc.connections.extend([
+            Connection::new("result","color",cache,"color"),
+            Connection::new(cache,"image",sample,"image"),
+            Connection::new("pixel","value",sample,"coordinate"),
+        ]);
+    }
+    doc.nodes.push(Node::new("join",NodeOp::ColorMath{operation:ColorOp::Mix}));
+    doc.connections.extend([
+        Connection::new("a","color","join","a"),
+        Connection::new("b","color","join","b"),
+        Connection::new("one","value","join","factor"),
+        Connection::new("join","color","output","color"),
+    ]);
+    let compiled=compile(&doc,&CompileOptions::default()).unwrap();
+    let graph=compiled.map_image_passes("graph_fx",|_,s|s.to_string()).unwrap();
+    let package=motion_effects::EffectPackage::from_bytes(graph.package_bytes(&graph.manifest).unwrap()).unwrap();
+    let template=package.manifest.effects[0].execution.as_ref().unwrap();
+    assert_eq!(template.nodes.iter().map(|n|(n.input,n.source)).collect::<Vec<_>>(),vec![
+        (Input,Input),(Prior{id:0},Input),(Prior{id:0},Input),(Prior{id:1},Prior{id:2}),
+    ]);
+}
+
+#[test]
 fn image_stages_roundtrip_and_enforce_sampling_limits() {
     let opts=CompileOptions::default();
     for (op,n) in [
