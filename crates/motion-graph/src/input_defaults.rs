@@ -207,6 +207,14 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("radius", InputValue::Float(22.));
             add("color", InputValue::Color([1.,0.2,0.35,1.]));
         }
+        NodeOp::InstanceRead => add("index", InputValue::Float(0.)),
+        NodeOp::InstanceMorph => add("progress", InputValue::Float(0.5)),
+        NodeOp::InstanceConnect => {
+            add("width", InputValue::Float(2.));
+            add("limit", InputValue::Float(0.));
+            add("closed", InputValue::Bool(false));
+            add("color", InputValue::Color([0.3,0.7,1.,1.]));
+        }
         NodeOp::InstanceGrid => {
             add("grid", InputValue::Vec2([6.,3.]));
             add("spacing", InputValue::Vec2([220.,220.]));

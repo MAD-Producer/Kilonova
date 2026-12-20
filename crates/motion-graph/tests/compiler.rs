@@ -311,6 +311,43 @@ fn spline_resources_survive_serialization_and_reject_bad_paths() {
 }
 
 #[test]
+fn read_and_connect_the_same_morphed_instances(){
+    let mut graph=graph_for(NodeOp::Time);
+    graph.format_version=2;
+    graph.nodes.clear();
+    graph.public_parameters.clear();
+    graph.connections.clear();
+    for (id,op) in [
+        ("dot",NodeOp::InstanceShape),("ring",NodeOp::InstanceRing),
+        ("grid",NodeOp::InstanceGrid),("morph",NodeOp::InstanceMorph),
+        ("ctx",NodeOp::InstanceContext),("read",NodeOp::InstanceRead),
+        ("lines",NodeOp::InstanceConnect),("render",NodeOp::InstanceRender),
+        ("mix",NodeOp::Blend{mode:ColorBlendMode::Normal}),("out",NodeOp::ColorOutput)
+    ]{
+        let mut node=Node::new(id,op);
+        node.input_defaults=authoring_input_defaults(&node.operation);
+        graph.nodes.push(node);
+    }
+    graph.connections.extend([
+        Connection::new("dot","shape","ring","shape"),
+        Connection::new("dot","shape","grid","shape"),
+        Connection::new("ring","instances","morph","instances"),
+        Connection::new("grid","instances","morph","target"),
+        Connection::new("ctx","random","morph","progress"),
+        Connection::new("morph","instances","read","instances"),
+        Connection::new("morph","instances","lines","instances"),
+        Connection::new("lines","instances","render","instances"),
+        Connection::new("render","color","mix","backdrop"),
+        Connection::new("read","color","mix","source"),
+        Connection::new("mix","color","out","color"),
+    ]);
+    let mut graph=GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
+    compile(&graph,&CompileOptions::default()).unwrap();
+    graph.connections.push(Connection::new("ctx","random","read","index"));
+    assert!(compile(&graph,&CompileOptions::default()).is_err());
+}
+
+#[test]
 fn distribute_on_shared_path_without_recursive_context() {
     let mut graph=graph_for(NodeOp::Time);
     graph.format_version=2;

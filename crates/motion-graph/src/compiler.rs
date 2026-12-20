@@ -493,6 +493,10 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
         NodeOp::InstanceRadial => (vec![("focus", ValueType::Vec2), ("radius", ValueType::Float)], vec![("field", ValueType::Field), ("weight", ValueType::Float)]),
         NodeOp::InstanceField => (vec![("value", ValueType::Float)], vec![("field", ValueType::Field)]),
         NodeOp::InstanceTransform => (vec![("instances", ValueType::Instances), ("field", ValueType::Field), ("shift", ValueType::Vec2), ("rotation", ValueType::Float), ("scale", ValueType::Vec2), ("tint", ValueType::Color), ("strength", ValueType::Float), ("opacity",ValueType::Float), ("replace_color",ValueType::Bool)], vec![("instances", ValueType::Instances)]),
+        NodeOp::InstanceRead => (vec![("instances",ValueType::Instances),("index",ValueType::Float)],
+            vec![("position",ValueType::Vec2),("rotation",ValueType::Float),("scale",ValueType::Vec2),("color",ValueType::Color),("count",ValueType::Float)]),
+        NodeOp::InstanceMorph => (vec![("instances",ValueType::Instances),("target",ValueType::Instances),("progress",ValueType::Float)],vec![("instances",ValueType::Instances)]),
+        NodeOp::InstanceConnect => (vec![("instances",ValueType::Instances),("width",ValueType::Float),("limit",ValueType::Float),("closed",ValueType::Bool),("color",ValueType::Color)],vec![("instances",ValueType::Instances)]),
         NodeOp::InstanceRender => (vec![("instances", ValueType::Instances)], vec![("color", ValueType::Color)]),
         NodeOp::PathRepeat => (
             vec![("position", ValueType::Vec2), ("start", ValueType::Vec2),
@@ -1270,9 +1274,8 @@ fn compile_plan(
         target.map_or(plan.output_node.as_str(), |target| target.node.as_str()));
     let mut scoped = BTreeSet::new();
     let mut splines = Vec::new();
-    let mut rows = BTreeMap::new();
     for id in &emission {
-        if matches!(nodes[id.as_str()].operation, NodeOp::InstancePathField { .. } | NodeOp::PathShape { .. }) {
+        if matches!(nodes[id.as_str()].operation, NodeOp::InstancePathField { .. } | NodeOp::PathShape { .. } | NodeOp::InstanceSpline { .. }) {
             builder.path_rows.insert(id.clone(),splines.len()*2);
             splines.push(&nodes[id.as_str()].operation);
         }
@@ -1317,7 +1320,7 @@ fn compile_plan(
             if uses_local || scoped.contains(&builder.incoming.get(&PortRef::new(id,"grid")).map(|r|r.node.clone()).unwrap_or_default()) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"preview needs a fixed grid and a field independent of local material coordinates"));
             }
-            let chain=crate::compiler_order::emission_order(document,id);
+            let chain=crate::compiler_order::instance_order(document,id);
             let field_nodes=chain.iter().filter(|name| scoped.contains(*name));
             expanded+=field_nodes.clone().count();
             if expanded>HARD_MAX_NODES {return Err(Error::invalid(ErrorCode::Budget,Some(id),None,"field preview exceeds node budget"));}
@@ -1333,57 +1336,47 @@ fn compile_plan(
             builder.symbols=original;
             builder.cache=outer;
             builder.put(node,"color",ValueType::Color,format!("vec4<f32>(vec3<f32>({result}),1.0)"),None,false);
-        } else if matches!(node.operation, NodeOp::InstanceRender) {
-            let mut source = id.as_str();
+        } else if matches!(node.operation, NodeOp::InstanceRender | NodeOp::InstanceRead) {
+            let reading=matches!(node.operation,NodeOp::InstanceRead);
+            if reading && builder.incoming.get(&PortRef::new(id,"index")).is_some_and(|r|scoped.contains(&r.node)){
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),Some("index"),"use an index outside the instance context"));
+            }
+            let mut source=id.as_str();
+            let mut links=None;
             loop {
-                source = &builder.incoming[&PortRef::new(source, "instances")].node;
-                if !matches!(nodes[source].operation, NodeOp::InstanceTransform) { break; }
+                source=&nodes[builder.incoming[&PortRef::new(source,"instances")].node.as_str()].id;
+                match nodes[source].operation {
+                    NodeOp::InstanceTransform | NodeOp::InstanceMorph=>{},
+                    NodeOp::InstanceConnect if links.is_none()=>links=Some(source),
+                    NodeOp::InstanceConnect=>return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"use one connection node per instance chain")),
+                    _=>break,
+                }
             }
-            let base = builder.symbols[&PortRef::new(source, "instances")].expr.clone();
-            let native_text=matches!(nodes[source].operation,NodeOp::InstanceText { .. });
-            let shape = if native_text {source.to_owned()} else {builder.incoming[&PortRef::new(source,"shape")].node.clone()};
-            let mut info=String::new();
-            let mut alphabet_len=1;
-            let mut limit=format!("{base}.count");
-            if let NodeOp::InstanceText {image,text,alphabet,unit,..}=&nodes[shape.as_str()].operation {
-                let count=crate::text::instance_count(text,unit,alphabet).unwrap();
-                if count==0 {limit="0.0".into();}
-                let count=count.max(1);
-                alphabet_len=alphabet.chars().count();
-                let size=builder.input(&shape,"size").expr;
-                let leading=builder.input(&shape,"leading").expr;
-                let middle=(text.split('\n').count()-1) as f32*0.5;
-                info=format!("        let ng_char=i32(ng_i%{count}u);\n        let ng_run=ng_meta_{image}(ng_char,2);\n        let ng_em=max(0.0,{size});\n        let ng_info=vec4<f32>(ng_run.y,ng_meta_{image}(ng_char,1).y*ng_em/768.0,ng_em,(ng_meta_{image}(ng_char,3).x-32768.0)*ng_em/6144.0);\n        let ng_shift=vec2<f32>((ng_run.x-32768.0)/192.0,(ng_run.y-{middle:?})*{leading})*ng_em;\n");
-                builder.samples+=3;
-            }
-            let current = if native_text {
-                format!("ng_text_at({base},ng_shift,ng_info)")
-            } else if matches!(nodes[source].operation,NodeOp::InstanceAlongPath) {
-                let (path,warp)=builder.path_source(&builder.incoming[&PortRef::new(source,"path")].node);
-                let row=builder.path_rows[&path];
-                let size=builder.input(&path,"half_size").expr;
-                let [offset,speed,delay,align,cycle]=["offset","speed","delay","align","cycle"].map(|p|builder.input(source,p).expr);
-                let closed=matches!(nodes[path.as_str()].operation,NodeOp::PathShape {closed:true,..});
-                builder.samples+=24;
-                format!("ng_along_path({base},f32(ng_i),{row},abs({size}),{warp},{offset},{speed},{delay},{align},{closed} || {cycle})")
-            } else if let NodeOp::InstanceSpline { closed, .. } = &nodes[source].operation {
-                let row = rows.entry(source.to_owned()).or_insert_with(|| {
-                    splines.push(&nodes[source].operation);
-                    (splines.len()-1)*2
-                });
-                let offset = builder.input(source,"offset").expr;
-                let follow = builder.input(source,"align").expr;
-                let cycle = if *closed {"true".to_owned()} else {builder.input(source,"cycle").expr};
-                builder.samples += 4;
-                format!("ng_spline_at({base},f32(ng_i),{row},{offset},{follow},{cycle})")
-            } else if matches!(nodes[source].operation,NodeOp::InstancePath) {
-                let args=["start","control_a","control_b","end","offset","align"].map(|port|builder.input(source,port).expr);
-                format!("ng_path_at({base},f32(ng_i),{})",args.join(","))
-            } else { format!("ng_at({base},f32(ng_i))") };
-            let chain = crate::compiler_order::emission_order(document, id);
-            let acc = format!("ng_acc{}", builder.values);
+            let (shape,info,alphabet_len,limit,current)=builder.placement(&nodes,source);
+            let chain=crate::compiler_order::instance_order(document,id);
+            let acc=format!("ng_acc{}",builder.values);
             let fallback=if info.is_empty() {"        let ng_info=vec4<f32>(0.0);\n"} else {""};
-            builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_cursor=0u;ng_cursor<256u;ng_cursor=ng_cursor+1u){{\n        let ng_i=ng_cursor;\n        if f32(ng_i)>={limit} {{break;}}\n{info}{fallback}        let ng_alphabet={alphabet_len}.0;\n        let ng_current={current};\n"));
+            if reading {
+                let idx=builder.input(id,"index").expr;
+                builder.code.push_str(&format!("    var {acc}:ng_instance;\n    {{\n        let ng_index_source=u32(clamp(floor({idx}),0.0,max(0.0,{limit}-1.0)));\n"));
+            }else{
+                if links.is_some(){
+                    builder.code.push_str(&format!("    var {acc}_lines=vec4<f32>(0.0);\n    var {acc}_first=vec2<f32>(0.0);\n    var {acc}_prev=vec2<f32>(0.0);\n"));
+                }
+                builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_cursor=0u;ng_cursor<256u;ng_cursor=ng_cursor+1u){{\n        if f32(ng_cursor)>={limit} {{break;}}\n        let ng_index_source=ng_cursor;\n"));
+            }
+            let mut goals=BTreeMap::new();
+            for name in chain.iter().filter(|n|matches!(nodes[n.as_str()].operation,NodeOp::InstanceMorph)){
+                let target=&nodes[builder.incoming[&PortRef::new(name,"target")].node.as_str()].id;
+                if scoped.contains(target){
+                    return Err(Error::invalid(ErrorCode::TypeMismatch,Some(name),Some("target"),"connect an unmodified distribution to target"));
+                }
+                let (_,setup,_,count,pose)=builder.placement(&nodes,target);
+                let goal=format!("{acc}_goal{}",goals.len());
+                builder.code.push_str(&format!("        var {goal}:ng_instance;\n        {{\n            let ng_i=u32(round(f32(ng_index_source)*max(0.0,{count}-1.0)/max(1.0,{limit}-1.0)));\n{setup}            {goal}={pose};\n        }}\n"));
+                goals.insert(name,goal);
+            }
+            builder.code.push_str(&format!("        let ng_i=ng_index_source;\n{info}{fallback}        let ng_alphabet={alphabet_len}.0;\n        let ng_current={current};\n"));
             let outer = std::mem::take(&mut builder.cache);
             let original = builder.symbols.clone();
             builder.symbols.get_mut(&PortRef::new(source,"instances")).unwrap().expr = "ng_current".into();
@@ -1392,9 +1385,40 @@ fn compile_plan(
                 return Err(Error::invalid(ErrorCode::Budget,Some(id),None,"instance branches exceed the compiled node budget"));
             }
             for name in chain.iter().filter(|name| scoped.contains(*name) && !local.contains(*name)) {
-                builder.emit(nodes[name.as_str()])?;
+                if let Some(goal)=goals.get(name){
+                    let from=builder.input(name,"instances").expr;
+                    let t=builder.input(name,"progress").expr;
+                    builder.put(nodes[name.as_str()],"instances",ValueType::Instances,format!("ng_morph({from},{goal},{t})"),None,false);
+                }else{builder.emit(nodes[name.as_str()])?;}
             }
             let item = builder.input(id, "instances").expr;
+            if reading {
+                builder.code.push_str(&format!("        {acc}={item};\n    }}\n"));
+                builder.symbols=original;
+                builder.cache=outer;
+                for (port,ty,expr) in [
+                    ("position",ValueType::Vec2,format!("{acc}.center")),
+                    ("rotation",ValueType::Float,format!("degrees({acc}.angle)")),
+                    ("scale",ValueType::Vec2,format!("{acc}.scale")),
+                    ("count",ValueType::Float,format!("{acc}.count")),
+                    ("color",ValueType::Color,format!("ng_from_straight(vec4<f32>({acc}.shape.color.rgb*(1.0-{acc}.overlay.a)+{acc}.overlay.rgb,{acc}.shape.color.a*{acc}.opacity))")),
+                ]{builder.put(node,port,ty,expr,None,false);}
+                continue;
+            }
+            if let Some(link)=links {
+                let [width,limit_distance,closed,color]=["width","limit","closed","color"].map(|p|builder.input(link,p).expr);
+                builder.code.push_str(&format!(r#"
+        let link_center={item}.center;
+        let link_color=ng_to_straight({color});
+        if ng_i==0u {{ {acc}_first=link_center; }} else {{
+            {acc}_lines=ng_link(p,{acc}_prev,link_center,{width},{limit_distance},link_color,{acc}_lines);
+        }}
+        if {closed} && ng_i>1u && f32(ng_i)+1.0>={limit} {{
+            {acc}_lines=ng_link(p,link_center,{acc}_first,{width},{limit_distance},link_color,{acc}_lines);
+        }}
+        {acc}_prev=link_center;
+"#));
+            }
             if matches!(nodes[shape.as_str()].operation, NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform | NodeOp::PathShape { .. } | NodeOp::ShapeList { .. } | NodeOp::PathDeform { .. }) {
                 builder.code.push_str(&format!("        let child_p=ng_local_point({item},p);\n        let child_s=min(abs({item}.scale.x),abs({item}.scale.y));\n        if child_s<0.00001 {{continue;}}\n        let child_tint={item}.shape.color;\n"));
                 builder.code.push_str(&format!("        let isolate={item}.opacity<1.0 || {item}.overlay.a>0.0;\n        var child_color=select({acc},vec4<f32>(0.0),isolate);\n"));
@@ -1441,13 +1465,14 @@ fn compile_plan(
             }
             builder.symbols = original;
             builder.cache = outer;
+            if links.is_some(){builder.code.push_str(&format!("    {acc}={acc}+{acc}_lines*(1.0-{acc}.a);\n"));}
             let result = if document.alpha_mode == AlphaMode::Premultiplied { acc } else { format!("vec4<f32>({acc}.rgb/max({acc}.a,1.0e-8),{acc}.a)") };
             builder.put(node,"color",ValueType::Color,result,None,false);
         } else if matches!(node.operation,NodeOp::InstanceLocal | NodeOp::InstanceContext | NodeOp::InstanceWave | NodeOp::InstanceRadial |
             NodeOp::InstanceSelector { .. } | NodeOp::CharacterContext | NodeOp::CharacterReplace { .. } |
             NodeOp::InstanceLinear | NodeOp::InstanceNoise | NodeOp::InstanceRandom | NodeOp::InstanceLayer { .. } |
-            NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform) || dependent {
-            if uses_local && matches!(node.operation,NodeOp::InstanceTransform) {
+            NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceMorph) || dependent {
+            if uses_local && matches!(node.operation,NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceMorph) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"local coordinates cannot drive the transform that defines them"));
             }
             if uses_local || matches!(node.operation,NodeOp::InstanceLocal) { local.insert(id.clone()); }
@@ -1486,7 +1511,7 @@ fn compile_plan(
     };
     let mut support = helpers(document.alpha_mode);
     let used = |f: fn(&NodeOp) -> bool| plan.reachable_nodes.iter().any(|id| f(&nodes[id.as_str()].operation));
-    if used(|op| matches!(op,NodeOp::InstanceRender | NodeOp::InstanceFieldPreview | NodeOp::InstanceShape | NodeOp::InstanceRing | NodeOp::InstanceGrid | NodeOp::InstanceText { .. } | NodeOp::PathShape { .. })) {
+    if used(|op| matches!(op,NodeOp::InstanceRead | NodeOp::InstanceRender | NodeOp::InstanceFieldPreview | NodeOp::InstanceShape | NodeOp::InstanceRing | NodeOp::InstanceGrid | NodeOp::InstanceText { .. } | NodeOp::PathShape { .. })) {
         support.push_str(r#"
 struct ng_shape { extent:vec2<f32>, radius:f32, color:vec4<f32> }
 struct ng_instance { shape:ng_shape, center:vec2<f32>, step_xy:vec2<f32>, columns:f32, count:f32, angle:f32, scale:vec2<f32>, opacity:f32, overlay:vec4<f32> }
@@ -1551,6 +1576,31 @@ fn ng_draw(item:ng_instance,p:vec2<f32>,dst:vec4<f32>,material:vec4<f32>)->vec4<
     let col=item.shape.color*material;
     let a=clamp(col.a,0.0,1.0)*(1.0-smoothstep(-0.65,0.65,d));
     return ng_over_instance(item,vec4<f32>(col.rgb*a,a),dst);
+}
+"#);
+    }
+    if used(|op| matches!(op,NodeOp::InstanceMorph)) {
+        support.push_str(r#"
+fn ng_morph(a:ng_instance,b:ng_instance,progress:f32)->ng_instance{
+    var item=a;
+    let t=clamp(progress,0.0,1.0);
+    item.center=mix(a.center,b.center,t);
+    let angle=b.angle-a.angle;
+    item.angle=a.angle+atan2(sin(angle),cos(angle))*t;
+    item.scale=mix(a.scale,b.scale,t);
+    return item;
+}
+"#);
+    }
+    if used(|op| matches!(op,NodeOp::InstanceConnect)){
+        support.push_str(r#"
+fn ng_link(p:vec2<f32>,a:vec2<f32>,b:vec2<f32>,width:f32,maximum:f32,col:vec4<f32>,dst:vec4<f32>)->vec4<f32>{
+    let v=b-a;
+    let l=dot(v,v);
+    if width<=0.0 || l<0.000001 || (maximum>0.0 && l>maximum*maximum) {return dst;}
+    let d=length(p-a-v*clamp(dot(p-a,v)/l,0.0,1.0))-width*0.5;
+    let alpha=clamp(col.a,0.0,1.0)*(1.0-smoothstep(-0.65,0.65,d));
+    return vec4<f32>(col.rgb*alpha,alpha)+dst*(1.0-alpha);
 }
 "#);
     }
@@ -2233,6 +2283,48 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
+    fn placement(&mut self,nodes:&BTreeMap<&str,&Node>,source:&str)->(String,String,usize,String,String){
+        let base = self.symbols[&PortRef::new(source, "instances")].expr.clone();
+        let native_text=matches!(nodes[source].operation,NodeOp::InstanceText { .. });
+        let shape = if native_text {source.to_owned()} else {self.incoming[&PortRef::new(source,"shape")].node.clone()};
+        let mut info=String::new();
+        let mut alphabet_len=1;
+        let mut limit=format!("{base}.count");
+        if let NodeOp::InstanceText {image,text,alphabet,unit,..}=&nodes[shape.as_str()].operation {
+            let count=crate::text::instance_count(text,unit,alphabet).unwrap();
+            if count==0 {limit="0.0".into();}
+            let count=count.max(1);
+            alphabet_len=alphabet.chars().count();
+            let size=self.input(&shape,"size").expr;
+            let leading=self.input(&shape,"leading").expr;
+            let middle=(text.split('\n').count()-1) as f32*0.5;
+            info=format!("        let ng_char=i32(ng_i%{count}u);\n        let ng_run=ng_meta_{image}(ng_char,2);\n        let ng_em=max(0.0,{size});\n        let ng_info=vec4<f32>(ng_run.y,ng_meta_{image}(ng_char,1).y*ng_em/768.0,ng_em,(ng_meta_{image}(ng_char,3).x-32768.0)*ng_em/6144.0);\n        let ng_shift=vec2<f32>((ng_run.x-32768.0)/192.0,(ng_run.y-{middle:?})*{leading})*ng_em;\n");
+            self.samples+=3;
+        }
+        let current = if native_text {
+            format!("ng_text_at({base},ng_shift,ng_info)")
+        } else if matches!(nodes[source].operation,NodeOp::InstanceAlongPath) {
+            let (path,warp)=self.path_source(&self.incoming[&PortRef::new(source,"path")].node);
+            let row=self.path_rows[&path];
+            let size=self.input(&path,"half_size").expr;
+            let [offset,speed,delay,align,cycle]=["offset","speed","delay","align","cycle"].map(|p|self.input(source,p).expr);
+            let closed=matches!(nodes[path.as_str()].operation,NodeOp::PathShape {closed:true,..});
+            self.samples+=24;
+            format!("ng_along_path({base},f32(ng_i),{row},abs({size}),{warp},{offset},{speed},{delay},{align},{closed} || {cycle})")
+        } else if let NodeOp::InstanceSpline { closed, .. } = &nodes[source].operation {
+            let row=self.path_rows[source];
+            let offset = self.input(source,"offset").expr;
+            let follow = self.input(source,"align").expr;
+            let cycle = if *closed {"true".to_owned()} else {self.input(source,"cycle").expr};
+            self.samples += 4;
+            format!("ng_spline_at({base},f32(ng_i),{row},{offset},{follow},{cycle})")
+        } else if matches!(nodes[source].operation,NodeOp::InstancePath) {
+            let args=["start","control_a","control_b","end","offset","align"].map(|port|self.input(source,port).expr);
+            format!("ng_path_at({base},f32(ng_i),{})",args.join(","))
+        } else { format!("ng_at({base},f32(ng_i))") };
+        (shape,info,alphabet_len,limit,current)
+    }
+
     fn emit(&mut self, node: &Node) -> Result<()> {
         use NodeOp::*;
         let input = |name: &str| self.input(&node.id, name);
@@ -2807,7 +2899,8 @@ impl<'a> Builder<'a> {
                 let replace=optional("replace_color","false");
                 self.put(node,"instances",ValueType::Instances,format!("ng_effect({base},{w},{shift},{angle},{scale},ng_to_straight({tint}),{amount},{opacity},{replace})"),None,false);
             }
-            InstanceRender | InstanceFieldPreview => unreachable!(),
+            InstanceConnect => self.put(node,"instances",ValueType::Instances,input("instances").expr,None,false),
+            InstanceRead | InstanceMorph | InstanceRender | InstanceFieldPreview => unreachable!(),
             PathRepeat => {
                 let p = input("position").expr;
                 let args = ["start", "control_a", "control_b", "end", "copies"].map(|port| input(port).expr);
