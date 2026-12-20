@@ -40,6 +40,7 @@ fn shader_observation_limits_bound_entries_and_context_without_zero_claims() {
     let shaders: Vec<_> = (0..MAX_SHADERS + 1)
         .map(|_| {
             Arc::new(CompiledShader {
+                entry_textures: None,
                 wgsl: "w".into(),
                 glsl: crate::shader::GlslShader {
                     vertex: "v".into(),

@@ -147,6 +147,25 @@ impl CheckedTemplate {
 }
 
 impl ExecutionTemplate {
+    pub fn linear(effect: &EffectDefinition, shaders: &[&CompiledShader]) -> Option<Self> {
+        if shaders.len() != effect.passes.len() || shaders.len() > crate::MAX_PASSES {
+            return None;
+        }
+        let mut template = Self::single_pass(effect, shaders.first()?);
+        for (i, shader) in shaders.iter().enumerate().skip(1) {
+            let id = i as u16;
+            template.nodes.push(TemplateNode {
+                id,
+                pass: id,
+                input: TemplateValue::Node { id: template.output },
+                source: TemplateValue::Input,
+                code_identity: compiled_code_identity(shader).digest,
+            });
+            template.output = id;
+        }
+        Some(template)
+    }
+
     pub fn single_pass(effect: &EffectDefinition, shader: &CompiledShader) -> Self {
         Self {
             version: EXECUTION_TEMPLATE_VERSION,

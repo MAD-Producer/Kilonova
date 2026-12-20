@@ -144,6 +144,7 @@ pub struct GlslShader {
 }
 #[derive(Clone, Debug)]
 pub struct CompiledShader {
+    pub entry_textures: Option<[u8; 2]>,
     pub wgsl: String,
     pub glsl: GlslShader,
     pub sprite: bool,
@@ -352,7 +353,30 @@ fn compile_internal(
     let samples_per_fragment = Some(sample_bounds::fragment_reads(&module, loop_work)?);
     let glsl = host_glsl(&module, &info, "sdk_vertex", "sdk_fragment")?;
     let may_discard = Some(coverage::may_discard(&module));
-    Ok(CompiledShader { wgsl, glsl, sprite, additive, loop_work, samples_per_fragment, may_discard })
+    let entry_textures = module.functions.iter().find_map(|(handle, function)| {
+        if function.name.as_deref() != Some(entry) {
+            return None;
+        }
+        let mut masks = [0u8; 2];
+        for (global, variable) in module.global_variables.iter() {
+            if let Some(binding) = &variable.binding {
+                if matches!(binding.group, 1 | 2) && !info[handle][global].is_empty() {
+                    masks[binding.group as usize - 1] |= 1 << (binding.binding / 2);
+                }
+            }
+        }
+        Some(masks)
+    });
+    Ok(CompiledShader { wgsl, glsl, sprite, additive, loop_work, samples_per_fragment, may_discard, entry_textures })
+}
+
+#[test]
+fn entry_images_exclude_wrapper_and_unused_helpers() {
+    let source = "fn unused(p:vec2<f32>)->vec4<f32>{return sample_source(p);}
+        fn solid(p:vec2<f32>)->vec4<f32>{return vec4(1.0);}
+        fn nested(p:vec2<f32>)->vec4<f32>{return unused(p);}";
+    assert_eq!(compile(source, "solid").unwrap().entry_textures, Some([0, 0]));
+    assert_eq!(compile(source, "nested").unwrap().entry_textures, Some([2, 0]));
 }
 
 /// Host-owned geometry programs use the same Naga reflection and ES compiler.
