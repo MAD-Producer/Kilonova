@@ -178,6 +178,40 @@ fn graph_for(operation: NodeOp) -> GraphDocument {
 }
 
 #[test]
+fn spline_resources_survive_serialization_and_reject_bad_paths() {
+    let mut graph = graph_for(NodeOp::Time);
+    graph.nodes.clear();
+    graph.connections.clear();
+    graph.public_parameters.clear();
+    graph.format_version = 2;
+    for (id, op) in [
+        ("shape", NodeOp::InstanceShape),
+        ("path", NodeOp::InstanceSpline {
+            knots: vec![[[0.1, 0.2]; 3], [[0.2, 0.3]; 3], [[0.9, 0.7]; 3]],
+            closed: true, uniform: true, aspect: 1.5,
+        }),
+        ("render", NodeOp::InstanceRender),
+        ("output", NodeOp::ColorOutput),
+    ] {
+        let mut n = Node::new(id, op);
+        n.input_defaults = authoring_input_defaults(&n.operation);
+        graph.nodes.push(n);
+    }
+    graph.connections.extend([
+        Connection::new("shape","shape","path","shape"),
+        Connection::new("path","instances","render","instances"),
+        Connection::new("render","color","output","color"),
+    ]);
+    let mut graph = GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
+    let compiled = compile(&graph, &CompileOptions::default()).unwrap();
+    assert_eq!(compiled.report.package_resource_textures, 1);
+    if let NodeOp::InstanceSpline { knots, .. } = &mut graph.nodes[1].operation {
+        knots.truncate(1);
+    }
+    assert!(compile(&graph, &CompileOptions::default()).is_err());
+}
+
+#[test]
 fn local_surface_and_image_render_on_paths() {
     let mut graph = graph_for(NodeOp::Time);
     graph.format_version = 2;

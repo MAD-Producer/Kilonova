@@ -13,6 +13,7 @@ mod images;
 mod input_defaults;
 mod ports;
 mod runtime_data;
+mod spline;
 mod timeline;
 pub use timeline::{TimelineChannel, TimelineInterpolation, TimelineKey, TimelineUnit, TimelineValue, MAX_TIMELINE_CHANNELS, MAX_TIMELINE_KEYS};
 pub mod text;

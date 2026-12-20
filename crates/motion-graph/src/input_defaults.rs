@@ -162,6 +162,12 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
         NodeOp::InstanceImage => {
             add("half_size", InputValue::Vec2([160.,90.]));
         }
+        NodeOp::InstanceSpline { .. } => {
+            add("copies", InputValue::Float(20.));
+            add("offset", InputValue::Float(0.));
+            add("align", InputValue::Bool(true));
+            add("cycle", InputValue::Bool(false));
+        }
         NodeOp::InstancePath => {
             add("start", InputValue::Vec2([0.08,0.65]));
             add("control_a", InputValue::Vec2([0.33,-0.45]));

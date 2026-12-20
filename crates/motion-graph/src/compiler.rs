@@ -417,6 +417,11 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
         NodeOp::InstanceLocal => (vec![], vec![("position", ValueType::Vec2), ("uv", ValueType::Vec2)]),
         NodeOp::InstanceSurface => (vec![("color", ValueType::Color), ("half_size", ValueType::Vec2)], vec![("shape", ValueType::Shape)]),
         NodeOp::InstanceImage => (vec![("image", ValueType::Image), ("half_size", ValueType::Vec2)], vec![("shape", ValueType::Shape)]),
+        NodeOp::InstanceSpline { knots, aspect, .. } => {
+            crate::spline::validate(&node.id, knots, *aspect)?;
+            (vec![("shape", ValueType::Shape), ("copies", ValueType::Float), ("offset", ValueType::Float),
+                ("align", ValueType::Bool), ("cycle", ValueType::Bool)], vec![("instances", ValueType::Instances)])
+        }
         NodeOp::InstancePath => (vec![("shape", ValueType::Shape), ("start", ValueType::Vec2), ("control_a", ValueType::Vec2), ("control_b", ValueType::Vec2), ("end", ValueType::Vec2), ("copies", ValueType::Float), ("offset", ValueType::Float), ("align", ValueType::Bool)], vec![("instances", ValueType::Instances)]),
         NodeOp::InstanceShape => (vec![("half_size", ValueType::Vec2), ("radius", ValueType::Float), ("color", ValueType::Color)], vec![("shape", ValueType::Shape)]),
         NodeOp::InstanceGrid => (vec![("shape", ValueType::Shape), ("grid", ValueType::Vec2), ("spacing", ValueType::Vec2), ("center", ValueType::Vec2)], vec![("instances", ValueType::Instances)]),
@@ -1168,6 +1173,8 @@ fn compile_plan(
     let emission = crate::compiler_order::emission_order(document,
         target.map_or(plan.output_node.as_str(), |target| target.node.as_str()));
     let mut scoped = BTreeSet::new();
+    let mut splines = Vec::new();
+    let mut rows = BTreeMap::new();
     let mut local = BTreeSet::new();
     let mut expanded = 0;
     for id in &emission {
@@ -1187,7 +1194,17 @@ fn compile_plan(
             }
             let base = builder.symbols[&PortRef::new(source, "instances")].expr.clone();
             let shape = builder.incoming[&PortRef::new(source,"shape")].node.clone();
-            let current = if matches!(nodes[source].operation,NodeOp::InstancePath) {
+            let current = if let NodeOp::InstanceSpline { closed, .. } = &nodes[source].operation {
+                let row = rows.entry(source.to_owned()).or_insert_with(|| {
+                    splines.push(&nodes[source].operation);
+                    (splines.len()-1)*2
+                });
+                let offset = builder.input(source,"offset").expr;
+                let follow = builder.input(source,"align").expr;
+                let cycle = if *closed {"true".to_owned()} else {builder.input(source,"cycle").expr};
+                builder.samples += 4;
+                format!("ng_spline_at({base},f32(ng_i),{row},{offset},{follow},{cycle})")
+            } else if matches!(nodes[source].operation,NodeOp::InstancePath) {
                 let args=["start","control_a","control_b","end","offset","align"].map(|port|builder.input(source,port).expr);
                 format!("ng_path_at({base},f32(ng_i),{})",args.join(","))
             } else { format!("ng_at({base},f32(ng_i))") };
@@ -1230,7 +1247,7 @@ fn compile_plan(
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"local coordinates cannot drive the transform that defines them"));
             }
             if uses_local || matches!(node.operation,NodeOp::InstanceLocal) { local.insert(id.clone()); }
-            if matches!(node.operation,NodeOp::InstanceGrid | NodeOp::InstancePath | NodeOp::InstanceRing | NodeOp::ColorOutput) || target.is_some_and(|t| t.node == *id) {
+            if matches!(node.operation,NodeOp::InstanceGrid | NodeOp::InstancePath | NodeOp::InstanceSpline { .. } | NodeOp::InstanceRing | NodeOp::ColorOutput) || target.is_some_and(|t| t.node == *id) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"instance context requires an effector followed by an instance renderer"));
             }
             scoped.insert(id.clone());
@@ -1448,6 +1465,11 @@ fn ng_polar_repeat(p:vec2<f32>,center:vec2<f32>,segments_input:f32,rotation:f32)
         | NodeOp::GlyphAt { image, .. } => Some(image),
         _ => None,
     }).collect();
+    if !splines.is_empty() {
+        let (png,helper) = crate::spline::atlas(&splines,resources.len())?;
+        resources.insert("assets/graph-paths.png".into(),png.into());
+        support.push_str(&helper);
+    }
     if resources.len() + images.len() > 4 {
         return Err(Error::invalid(ErrorCode::Budget, None, Some("images"),
             "reachable images and numeric overflow exceed the four SDK resource slots"));
@@ -2217,7 +2239,7 @@ impl<'a> Builder<'a> {
                 self.put(node,"uv",ValueType::Vec2,"ng_uv".into(),None,false);
             }
             InstanceImage | InstanceSurface => self.put(node,"shape",ValueType::Shape,format!("ng_shape({},0.0,vec4<f32>(1.0))",input("half_size").expr),None,false),
-            InstancePath => self.put(node,"instances",ValueType::Instances,format!("ng_instance({},vec2<f32>(0.0),vec2<f32>(0.0),0.0,clamp(round({}),1.0,256.0),0.0,vec2<f32>(1.0))",input("shape").expr,input("copies").expr),None,false),
+            InstancePath | InstanceSpline { .. } => self.put(node,"instances",ValueType::Instances,format!("ng_instance({},vec2<f32>(0.0),vec2<f32>(0.0),0.0,clamp(round({}),1.0,256.0),0.0,vec2<f32>(1.0))",input("shape").expr,input("copies").expr),None,false),
             InstanceGrid | InstanceRing => {
                 let shape=input("shape").expr;
                 let center=input("center").expr;
