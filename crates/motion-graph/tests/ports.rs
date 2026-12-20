@@ -69,6 +69,18 @@ fn repeat_and_animation_nodes_publish_distinct_port_semantics() {
         node_port_specs(&node, &[]).unwrap()
     };
     let tile = specs(NodeOp::Tile);
+    let clock = specs(NodeOp::Clock);
+    assert_eq!(clock.inputs["duration"].semantic, PortSemantic::Seconds);
+    assert_eq!(clock.outputs["seconds"].semantic, PortSemantic::Seconds);
+    assert_eq!(clock.outputs["frame"].semantic, PortSemantic::Frame);
+    let coords = specs(NodeOp::ImageCoordinates);
+    assert_eq!(coords.outputs["uv"].semantic, PortSemantic::Uv);
+    assert_eq!(coords.outputs["position"].semantic, PortSemantic::PositionPixels);
+    assert_eq!(coords.outputs["size"].semantic, PortSemantic::SizePixels);
+    assert_eq!(tile.outputs["center"].semantic, PortSemantic::PositionPixels);
+    assert_eq!(tile.outputs["size"].semantic, PortSemantic::SizePixels);
+    assert_eq!(tile.outputs["row"].semantic, PortSemantic::Index);
+    assert_eq!(tile.outputs["column"].semantic, PortSemantic::Index);
     assert_eq!(tile.inputs["coordinate"].semantic, PortSemantic::PositionPixels);
     assert_eq!(tile.inputs["grid_count"].semantic, PortSemantic::Count);
     assert_eq!(tile.outputs["cell"].semantic, PortSemantic::CellIndex);

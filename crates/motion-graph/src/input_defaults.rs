@@ -189,6 +189,10 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("a", InputValue::Float(0.));
             add("b", InputValue::Float(0.));
         }
+        NodeOp::Clock => {
+            add("start", InputValue::Float(0.));
+            add("duration", InputValue::Float(1.));
+        }
         NodeOp::SwitchTime => {
             add("time", InputValue::Float(0.));
             add("switch_time", InputValue::Float(0.));

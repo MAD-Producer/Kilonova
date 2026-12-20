@@ -181,6 +181,8 @@ fn every_n1_node_and_dynamic_math_variant_compiles_to_validated_wgsl_and_gles300
     let mut operations = vec![
         NodeOp::Time,
         NodeOp::FrameIndex,
+        NodeOp::Clock,
+        NodeOp::ImageCoordinates,
         NodeOp::Resolution,
         NodeOp::Position,
         NodeOp::Uv,
@@ -316,6 +318,7 @@ fn every_n1_node_and_dynamic_math_variant_compiles_to_validated_wgsl_and_gles300
     for operation in operations {
         let description = format!("{operation:?}");
         let graph = graph_for(operation);
+        let graph = GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
         let compiled = compile(&graph, &CompileOptions::default())
             .unwrap_or_else(|e| panic!("{description}: {e}"));
         assert!(compiled.shader.glsl.fragment.contains("#version 300 es"));

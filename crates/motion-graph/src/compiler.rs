@@ -173,6 +173,14 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
             p.inputs = group_ports(ports)?;
             return Ok(p);
         }
+        NodeOp::Clock => (
+            vec![("start", ValueType::Float), ("duration", ValueType::Float)],
+            vec![("seconds", ValueType::Float), ("frame", ValueType::Float), ("fps", ValueType::Float), ("progress", ValueType::Float)],
+        ),
+        NodeOp::ImageCoordinates => (
+            vec![],
+            vec![("uv", ValueType::Vec2), ("position", ValueType::Vec2), ("size", ValueType::Vec2), ("center", ValueType::Vec2), ("aspect", ValueType::Float)],
+        ),
         NodeOp::Time | NodeOp::FrameIndex | NodeOp::Float { .. } => {
             (vec![], vec![("value", ValueType::Float)])
         }
@@ -407,6 +415,11 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
             vec![("coordinate", ValueType::Vec2), ("grid_count", ValueType::Vec2)],
             vec![
                 ("coordinate", ValueType::Vec2),
+                ("column", ValueType::Float),
+                ("row", ValueType::Float),
+                ("center", ValueType::Vec2),
+                ("size", ValueType::Vec2),
+                ("grid", ValueType::Vec2),
                 ("cell", ValueType::Vec2),
                 ("index", ValueType::Float),
                 ("count", ValueType::Float),
@@ -1173,12 +1186,12 @@ fn compile_plan(
         support.push_str(include_str!("ramp.wgsl"));
     }
     if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Tile | NodeOp::IndexContext)) {
-        support.push_str(r#"struct ng_tile_result{coordinate:vec2<f32>,cell:vec2<f32>,index:f32,count:f32,}
+        support.push_str(r#"struct ng_tile_result{coordinate:vec2<f32>,cell:vec2<f32>,index:f32,count:f32,center:vec2<f32>,size:vec2<f32>,grid:vec2<f32>,}
 struct ng_index_result{cell:vec2<f32>,index:f32,count:f32,progress:f32,}
 fn ng_grid_count(value:vec2<f32>)->vec2<f32>{return clamp(floor(abs(value)+vec2<f32>(0.5)),vec2<f32>(1.0),vec2<f32>(4096.0));}
 fn ng_index_context(cell_input:vec2<f32>,grid_input:vec2<f32>)->ng_index_result{let grid=ng_grid_count(grid_input);let cell=clamp(floor(cell_input+vec2<f32>(0.5)),vec2<f32>(0.0),grid-vec2<f32>(1.0));let count=grid.x*grid.y;let index=cell.y*grid.x+cell.x;return ng_index_result(cell,index,count,index/max(count-1.0,1.0));}
 fn ng_index_repeat(index_input:f32,count_input:f32,cell_input:vec2<f32>,grid_input:vec2<f32>)->ng_index_result{let context=ng_index_context(cell_input,grid_input);let count=clamp(floor(abs(count_input)+0.5),1.0,16777216.0);let index=clamp(floor(index_input+0.5),0.0,count-1.0);return ng_index_result(context.cell,index,count,index/max(count-1.0,1.0));}
-fn ng_tile(p:vec2<f32>,grid_input:vec2<f32>,size:vec2<f32>)->ng_tile_result{let grid=ng_grid_count(grid_input);let cell=clamp(floor(p/max(size,vec2<f32>(1.0e-6))*grid),vec2<f32>(0.0),grid-vec2<f32>(1.0));let coordinate=p-(cell+vec2<f32>(0.5))*size/grid;let count=grid.x*grid.y;return ng_tile_result(coordinate,cell,cell.y*grid.x+cell.x,count);}
+fn ng_tile(p:vec2<f32>,grid_input:vec2<f32>,size:vec2<f32>)->ng_tile_result{let grid=ng_grid_count(grid_input);let cell=clamp(floor(p/max(size,vec2<f32>(1.0e-6))*grid),vec2<f32>(0.0),grid-vec2<f32>(1.0));let center=(cell+vec2<f32>(0.5))*size/grid;let count=grid.x*grid.y;return ng_tile_result(p-center,cell,cell.y*grid.x+cell.x,count,center,size/grid,grid);}
 "#);
     }
     if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::PolarRepeat)) {
@@ -1618,6 +1631,21 @@ impl<'a> Builder<'a> {
                 None,
                 false,
             ),
+            Clock => {
+                let start = input("start").expr;
+                let duration = input("duration").expr;
+                for (port, expr) in [("seconds", "fx.clock.x"), ("frame", "fx.clock.y"), ("fps", "fx.clock.z")] {
+                    self.put(node, port, ValueType::Float, expr.into(), None, false);
+                }
+                self.put(node, "progress", ValueType::Float,
+                    format!("clamp((fx.clock.x-({start}))/max(({duration}),1.0e-6),0.0,1.0)"), None, false);
+            }
+            ImageCoordinates => {
+                for (port, expr) in [("uv", "p/fx.size.xy"), ("position", "p"), ("size", "fx.size.xy"), ("center", "fx.size.xy*0.5")] {
+                    self.put(node, port, ValueType::Vec2, expr.into(), None, false);
+                }
+                self.put(node, "aspect", ValueType::Float, "fx.size.x/fx.size.y".into(), None, false);
+            }
             FrameIndex => self.put(
                 node,
                 "value",
@@ -2017,6 +2045,11 @@ impl<'a> Builder<'a> {
                 self.code.push_str(&format!("    let {variable}:ng_tile_result={result};\n"));
                 for (port, field) in [
                     ("coordinate", "coordinate"),
+                    ("column", "cell.x"),
+                    ("row", "cell.y"),
+                    ("center", "center"),
+                    ("size", "size"),
+                    ("grid", "grid"),
                     ("cell", "cell"),
                     ("index", "index"),
                     ("count", "count"),
