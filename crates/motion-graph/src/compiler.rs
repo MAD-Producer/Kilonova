@@ -514,6 +514,24 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
             }
             (vec![("progress", ValueType::Float), ("strength", ValueType::Float), ("decay", ValueType::Float), ("frequency", ValueType::Float)], vec![("value", ValueType::Float), ("field", ValueType::Field)])
         }
+        NodeOp::InstanceSelector { mode } => {
+            if !matches!(mode.as_str(), "range" | "odd" | "even" | "step" | "random" | "row" | "column" | "threshold") {
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(&node.id),None,"unknown instance mode"));
+            }
+            (vec![("start", ValueType::Float), ("end", ValueType::Float), ("step", ValueType::Float), ("chance", ValueType::Float), ("seed", ValueType::Float), ("weight", ValueType::Float), ("threshold", ValueType::Float), ("softness", ValueType::Float), ("invert", ValueType::Bool)], vec![("field", ValueType::Field), ("value", ValueType::Float), ("selected", ValueType::Bool)])
+        }
+        NodeOp::InstanceText { .. } => {
+            (vec![("size", ValueType::Float), ("center", ValueType::Vec2), ("leading", ValueType::Float), ("color", ValueType::Color), ("glyph", ValueType::Float)], vec![("instances", ValueType::Instances), ("shape", ValueType::Shape), ("count", ValueType::Float)])
+        }
+        NodeOp::CharacterContext => {
+            (vec![], vec![("index", ValueType::Float), ("line", ValueType::Float), ("extent", ValueType::Vec2), ("baseline", ValueType::Vec2), ("count", ValueType::Float)])
+        }
+        NodeOp::CharacterReplace { mode } => {
+            if !matches!(mode.as_str(), "random" | "roll" | "manual") {
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(&node.id),None,"unknown instance mode"));
+            }
+            (vec![("progress", ValueType::Float), ("speed", ValueType::Float), ("seed", ValueType::Float), ("index", ValueType::Float)], vec![("glyph", ValueType::Float)])
+        }
         NodeOp::Stagger => (
             vec![
                 ("time", ValueType::Float),
@@ -1233,7 +1251,12 @@ fn compile_plan(
         let node = nodes[id.as_str()];
         let dependent = !scoped.is_empty() && document.connections.iter().any(|e| e.to.node == *id && scoped.contains(&e.from.node));
         let uses_local = !local.is_empty() && document.connections.iter().any(|e| e.to.node == *id && local.contains(&e.from.node));
-        if matches!(node.operation, NodeOp::InstanceSurface) {
+        if matches!(node.operation,NodeOp::InstanceText { .. }) {
+            if uses_local || document.connections.iter().any(|e|e.to.node==*id && e.to.port!="glyph" && scoped.contains(&e.from.node)) {
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"use an effector for per-instance text transforms"));
+            }
+            builder.emit(node)?;
+        } else if matches!(node.operation, NodeOp::InstanceSurface) {
             if document.connections.iter().any(|e| e.to.node == *id && e.to.port != "color" && scoped.contains(&e.from.node)) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"surface size must be independent of instance coordinates"));
             }
@@ -1249,6 +1272,7 @@ fn compile_plan(
             let grid=builder.input(id,"grid").expr;
             let result=format!("ng_preview{}",builder.values);
             builder.code.push_str(&format!("    var {result}=0.0;\n    {{\n        let dims=clamp(round({grid}),vec2<f32>(1.0),vec2<f32>(256.0));\n        let cell=clamp(floor(p/fx.size.xy*dims),vec2<f32>(0.0),dims-vec2<f32>(1.0));\n        let ng_i=u32(cell.y*dims.x+cell.x);\n        let ng_current=ng_instance(ng_shape(vec2<f32>(0.0),0.0,vec4<f32>(1.0)),p,vec2<f32>(0.0),dims.x,dims.x*dims.y,0.0,vec2<f32>(1.0));\n"));
+            builder.code.push_str("        let ng_info=vec4<f32>(cell.y,0.0,0.0,0.0);\n        let ng_alphabet=1.0;\n");
             let outer=std::mem::take(&mut builder.cache);
             let original=builder.symbols.clone();
             for name in field_nodes { builder.emit(nodes[name.as_str()])?; }
@@ -1264,8 +1288,22 @@ fn compile_plan(
                 if !matches!(nodes[source].operation, NodeOp::InstanceTransform) { break; }
             }
             let base = builder.symbols[&PortRef::new(source, "instances")].expr.clone();
-            let shape = builder.incoming[&PortRef::new(source,"shape")].node.clone();
-            let current = if let NodeOp::InstanceSpline { closed, .. } = &nodes[source].operation {
+            let native_text=matches!(nodes[source].operation,NodeOp::InstanceText { .. });
+            let shape = if native_text {source.to_owned()} else {builder.incoming[&PortRef::new(source,"shape")].node.clone()};
+            let mut info=String::new();
+            let mut alphabet_len=1;
+            if let NodeOp::InstanceText {image,text,alphabet,unit,..}=&nodes[shape.as_str()].operation {
+                let count=crate::text::instance_count(text,unit,alphabet).unwrap().max(1);
+                alphabet_len=alphabet.chars().count();
+                let size=builder.input(&shape,"size").expr;
+                let leading=builder.input(&shape,"leading").expr;
+                let middle=(text.split('\n').count()-1) as f32*0.5;
+                info=format!("        let ng_char=i32(ng_i%{count}u);\n        let ng_run=ng_meta_{image}(ng_char,2);\n        let ng_em=max(0.0,{size});\n        let ng_info=vec4<f32>(ng_run.y,ng_meta_{image}(ng_char,1).y*ng_em/768.0,ng_em,(ng_meta_{image}(ng_char,3).x-32768.0)*ng_em/6144.0);\n        let ng_shift=vec2<f32>((ng_run.x-32768.0)/192.0,(ng_run.y-{middle:?})*{leading})*ng_em;\n");
+                builder.samples+=3;
+            }
+            let current = if native_text {
+                format!("ng_text_at({base},ng_shift,ng_info)")
+            } else if let NodeOp::InstanceSpline { closed, .. } = &nodes[source].operation {
                 let row = rows.entry(source.to_owned()).or_insert_with(|| {
                     splines.push(&nodes[source].operation);
                     (splines.len()-1)*2
@@ -1281,7 +1319,8 @@ fn compile_plan(
             } else { format!("ng_at({base},f32(ng_i))") };
             let chain = crate::compiler_order::emission_order(document, id);
             let acc = format!("ng_acc{}", builder.values);
-            builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_i=0u;ng_i<256u;ng_i=ng_i+1u){{\n        if f32(ng_i)>={base}.count {{break;}}\n        let ng_current={current};\n"));
+            let fallback=if info.is_empty() {"        let ng_info=vec4<f32>(0.0);\n"} else {""};
+            builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_cursor=0u;ng_cursor<256u;ng_cursor=ng_cursor+1u){{\n        let ng_i=ng_cursor;\n        if f32(ng_i)>={base}.count {{break;}}\n{info}{fallback}        let ng_alphabet={alphabet_len}.0;\n        let ng_current={current};\n"));
             let outer = std::mem::take(&mut builder.cache);
             let original = builder.symbols.clone();
             builder.symbols.get_mut(&PortRef::new(source,"instances")).unwrap().expr = "ng_current".into();
@@ -1294,6 +1333,25 @@ fn compile_plan(
             }
             let item = builder.input(id, "instances").expr;
             let material = match nodes[shape.as_str()].operation {
+                NodeOp::InstanceText {ref image,ref text,ref unit,ref alphabet,..} => {
+                    let count=crate::text::instance_count(text,unit,alphabet).unwrap();
+                    let glyph=builder.input(&shape,"glyph").expr;
+                    let atlas=&document.images[image];
+                    let (w,h)=(atlas.width(),atlas.height());
+                    builder.code.push_str(&format!(r#"
+        let ng_pick=select({count}+i32(floor(max(0.0,{glyph})))%i32(ng_alphabet),ng_char,{glyph}<0.0);
+        let ng_bounds=vec2<f32>(ng_meta_{image}(ng_pick,1).x,176.0);
+        let ng_q=ng_local_point({item},p)*(96.0/max(ng_em,0.0001))+ng_bounds*0.5;
+        if ng_em<=0.0 || any(ng_q<vec2<f32>(0.5)) || any(ng_q>ng_bounds-vec2<f32>(0.5)) {{continue;}}
+        let ng_alpha=ng_image_{image}((ng_meta_{image}(ng_pick,0)+ng_q)/vec2<f32>({w}.0,{h}.0)).a;
+        let ng_size=abs({item}.scale);
+        let ng_dist=ng_glyph_distance(ng_alpha,ng_em)*min(ng_size.x,ng_size.y);
+        var ng_letter={item};
+        ng_letter.shape.extent=ng_bounds*(ng_em/192.0);
+"#));
+                    builder.samples+=6;
+                    "vec4<f32>(1.0,1.0,1.0,1.0-smoothstep(-0.55,0.55,ng_dist))".into()
+                }
                 NodeOp::InstanceSurface | NodeOp::InstanceImage => {
                     builder.code.push_str(&format!("        let ng_local=ng_local_point({item},p);\n        let ng_uv=ng_local/(2.0*max(abs({item}.shape.extent),vec2<f32>(0.00001)))+vec2<f32>(0.5);\n"));
                     for name in chain.iter().filter(|name| local.contains(*name)) {
@@ -1308,12 +1366,14 @@ fn compile_plan(
                 }
                 _ => "vec4<f32>(1.0)".into(),
             };
+            let item=if info.is_empty(){item.as_str()}else{"ng_letter"};
             builder.code.push_str(&format!("        {acc}=ng_draw({item},p,{acc},{material});\n    }}\n"));
             builder.symbols = original;
             builder.cache = outer;
             let result = if document.alpha_mode == AlphaMode::Premultiplied { acc } else { format!("vec4<f32>({acc}.rgb/max({acc}.a,1.0e-8),{acc}.a)") };
             builder.put(node,"color",ValueType::Color,result,None,false);
         } else if matches!(node.operation,NodeOp::InstanceLocal | NodeOp::InstanceContext | NodeOp::InstanceWave | NodeOp::InstanceRadial |
+            NodeOp::InstanceSelector { .. } | NodeOp::CharacterContext | NodeOp::CharacterReplace { .. } |
             NodeOp::InstanceLinear | NodeOp::InstanceNoise | NodeOp::InstanceRandom | NodeOp::InstanceLayer { .. } |
             NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform) || dependent {
             if uses_local && matches!(node.operation,NodeOp::InstanceTransform) {
@@ -1355,10 +1415,16 @@ fn compile_plan(
     };
     let mut support = helpers(document.alpha_mode);
     let used = |f: fn(&NodeOp) -> bool| plan.reachable_nodes.iter().any(|id| f(&nodes[id.as_str()].operation));
-    if used(|op| matches!(op,NodeOp::InstanceRender | NodeOp::InstanceFieldPreview | NodeOp::InstanceShape | NodeOp::InstanceRing | NodeOp::InstanceGrid)) {
+    if used(|op| matches!(op,NodeOp::InstanceRender | NodeOp::InstanceFieldPreview | NodeOp::InstanceShape | NodeOp::InstanceRing | NodeOp::InstanceGrid | NodeOp::InstanceText { .. })) {
         support.push_str(r#"
 struct ng_shape { extent:vec2<f32>, radius:f32, color:vec4<f32> }
 struct ng_instance { shape:ng_shape, center:vec2<f32>, step_xy:vec2<f32>, columns:f32, count:f32, angle:f32, scale:vec2<f32> }
+fn ng_text_at(base:ng_instance,shift:vec2<f32>,info:vec4<f32>)->ng_instance{
+    var item=base;
+    item.center=base.center+shift;
+    item.shape.extent=info.yz*0.5;
+    return item;
+}
 fn ng_at(base:ng_instance,idx:f32)->ng_instance{
     var item=base;
     if base.columns>0.0 {
@@ -1419,7 +1485,7 @@ fn ng_path_at(base:ng_instance,idx:f32,a:vec2<f32>,b:vec2<f32>,c:vec2<f32>,d:vec
     if used(|op| matches!(op, NodeOp::Transform2D | NodeOp::Transform3D | NodeOp::Project3D)) {
         support.push_str(include_str!("transform.wgsl"));
     }
-    if used(|op| matches!(op, NodeOp::Text { .. } | NodeOp::GlyphAt { .. })) {
+    if used(|op| matches!(op, NodeOp::Text { .. } | NodeOp::GlyphAt { .. } | NodeOp::InstanceText { .. })) {
         support.push_str(include_str!("text.wgsl"));
     }
     if used(|op| matches!(op, NodeOp::ColorRamp { .. })) {
@@ -1431,7 +1497,8 @@ fn ng_path_repeat(p:vec2<f32>,a:vec2<f32>,b:vec2<f32>,c:vec2<f32>,d:vec2<f32>,co
     let count=clamp(floor(copies+0.5),1.0,64.0);
     var result=vec4<f32>(a*size,0.0,count);
     var best=dot(p-result.xy,p-result.xy);
-    for(var i=1u;i<64u;i=i+1u){
+    for(var ng_repeat_step=1u;ng_repeat_step<64u;ng_repeat_step=ng_repeat_step+1u){
+        let i=ng_repeat_step;
         if f32(i)<count {
             let t=f32(i)/max(count-1.0,1.0);
             let u=1.0-t;
@@ -1470,8 +1537,16 @@ fn ng_polar_repeat(p:vec2<f32>,center:vec2<f32>,segments_input:f32,rotation:f32)
         support.push_str(r#"fn ng_arc(p:vec2<f32>,radius_input:f32,start_input:f32,end_input:f32,width_input:f32)->f32{let radius=max(radius_input,0.0);let half_width=max(width_input,0.0)*0.5;let delta=end_input-start_input;let start=start_input*0.017453292519943295;let a=vec2<f32>(radius*cos(start),radius*sin(start));if abs(delta)<=1.0e-6{return length(p-a)-half_width;}if abs(delta)>=360.0{return abs(length(p)-radius)-half_width;}let sweep=delta-floor(delta/360.0)*360.0;let end=(start_input+sweep)*0.017453292519943295;let angle=atan2(p.y,p.x);let relative=ng_mod1(angle-start,6.283185307179586);let radial=abs(length(p)-radius);let b=vec2<f32>(radius*cos(end),radius*sin(end));let endpoint=min(length(p-a),length(p-b));let distance=select(endpoint,radial,relative<=sweep*0.017453292519943295);return distance-half_width;}
 "#);
     }
-    if used(|op| matches!(op,NodeOp::Random | NodeOp::InstanceContext | NodeOp::InstanceRandom)) {
+    if used(|op| matches!(op,NodeOp::Random | NodeOp::InstanceContext | NodeOp::InstanceRandom | NodeOp::InstanceSelector { .. } | NodeOp::CharacterReplace { .. })) {
         support.push_str(r#"fn ng_random(index:f32,seed:f32,lane:u32)->f32{var state=(lane*0xd1b54a35u)^bitcast<u32>(i32(floor(clamp(index,-16777216.0,16777216.0))))^(bitcast<u32>(i32(floor(clamp(seed,-65535.0,65535.0))))*0x9e3779b9u);state=state^(state>>16u);state=state*0x7feb352du;state=state^(state>>15u);state=state*0x846ca68bu;state=state^(state>>16u);return f32(state>>8u)*(1.0/16777216.0);}
+"#);
+    }
+    if used(|op|matches!(op,NodeOp::InstanceSelector { .. })) {
+        support.push_str(r#"
+fn ng_select_threshold(value:f32,edge:f32,width:f32)->f32{
+    if width<=0.0 {return select(0.0,1.0,value>=edge);}
+    return smoothstep(-width,width,value-edge);
+}
 "#);
     }
     if used(|op| matches!(op,NodeOp::EaseCurve)) {
@@ -1488,7 +1563,7 @@ fn ng_ease(x:f32,a:vec2<f32>,b:vec2<f32>)->f32{
     if ax==a.y && bx==b.y {return x;}
     var lo=0.0;
     var hi=1.0;
-    for(var i=0;i<16;i=i+1){
+    for(var ng_curve_step=0;ng_curve_step<16;ng_curve_step=ng_curve_step+1){
         let t=(lo+hi)*0.5;
         if ng_cubic(t,ax,bx)<x {lo=t;} else {hi=t;}
     }
@@ -1583,6 +1658,7 @@ fn ng_dynamics(progress:f32,strength:f32,decay:f32,frequency:f32,mode:u32)->f32{
     let images: BTreeSet<_> = plan.reachable_nodes.iter().filter_map(|id| match &nodes[id.as_str()].operation {
         NodeOp::ImageAsset { image }
         | NodeOp::Text { image, .. }
+        | NodeOp::InstanceText { image, .. }
         | NodeOp::GlyphAt { image, .. } => Some(image),
         _ => None,
     }).collect();
@@ -1598,6 +1674,15 @@ fn ng_dynamics(progress:f32,strength:f32,decay:f32,frequency:f32,mode:u32)->f32{
     let first_slot = resources.len();
     for (slot, id) in images.into_iter().enumerate() {
         let image = &document.images[id];
+        if plan.reachable_nodes.iter().any(|name|matches!(&nodes[name.as_str()].operation,NodeOp::InstanceText { image,.. } if image==id)) {
+            let binding=slot+first_slot;
+            support.push_str(&format!(r#"
+fn ng_meta_{id}(i:i32,row:i32)->vec2<f32>{{
+    let v=round(textureLoad(resource{binding},vec2<i32>(i,row),0)*255.0);
+    return v.xz+v.yw*256.0;
+}}
+"#));
+        }
         support.push_str(&crate::images::sample_helper(id, slot + first_slot, document.working_space, document.alpha_mode));
         resources.insert(image.resource_path(), image.shared_png());
     }
@@ -2373,6 +2458,54 @@ impl<'a> Builder<'a> {
                     format!("vec2<f32>({},radians({})),0.0,clamp(round({}),1.0,256.0)",input("radius").expr,input("angle").expr,input("copies").expr)
                 };
                 self.put(node,"instances",ValueType::Instances,format!("ng_instance({shape},{center}*fx.size.xy,{layout},0.0,vec2<f32>(1.0))"),None,false);
+            }
+            InstanceText {text,unit,alphabet,..} => {
+                let count=crate::text::instance_count(text,unit,alphabet).unwrap();
+                let [size,center,color]=["size","center","color"].map(|p|input(p).expr);
+                self.put(node,"shape",ValueType::Shape,format!("ng_shape(vec2<f32>({size}),0.0,ng_to_straight({color}))"),None,false);
+                let shape=&self.symbols[&PortRef::new(&node.id,"shape")].expr;
+                self.put(node,"instances",ValueType::Instances,format!("ng_instance({shape},{center}*fx.size.xy,vec2<f32>(0.0),0.0,{count}.0,0.0,vec2<f32>(1.0))"),None,false);
+                self.put(node,"count",ValueType::Float,format!("{count}.0"),None,false);
+            }
+            CharacterContext => {
+                self.put(node,"index",ValueType::Float,"f32(ng_i)".into(),None,false);
+                self.put(node,"line",ValueType::Float,"ng_info.x".into(),None,false);
+                self.put(node,"extent",ValueType::Vec2,"ng_info.yz".into(),None,false);
+                self.put(node,"baseline",ValueType::Vec2,"(ng_current.center+vec2<f32>(0.0,ng_info.w))".into(),None,false);
+                self.put(node,"count",ValueType::Float,"ng_alphabet".into(),None,false);
+            }
+            CharacterReplace {mode} => {
+                let [progress,speed,seed,index]=["progress","speed","seed","index"].map(|p|input(p).expr);
+                let tick=format!("floor(fx.clock.x*max(0.0,{speed}))");
+                let expr=match mode.as_str(){
+                    "random"=>format!("floor(ng_random(f32(ng_i),{seed}+{tick},0u)*ng_alphabet)"),
+                    "roll"=>format!("f32((ng_i+u32(abs({tick})))%10u)"),
+                    _=>format!("floor({index})")
+                };
+                self.put(node,"glyph",ValueType::Float,format!("select({expr},-1.0,{progress}>=1.0)"),None,false);
+            }
+            InstanceSelector {mode} => {
+                let [start,end,step,chance,seed,weight,threshold,soft,invert]=["start","end","step","chance","seed","weight","threshold","softness","invert"].map(|p|input(p).expr);
+                let ix="f32(ng_i)";
+                let width=format!("max(0.00001,{soft})");
+                let expr=match mode.as_str(){
+                    "even"|"odd"=>format!("select(0.0,1.0,ng_i%2u=={}u)",u32::from(mode=="odd")),
+                    "step"=>format!("select(0.0,1.0,{ix}>=round({start}) && i32({ix}-round({start}))%max(1,i32(round({step})))==0)"),
+                    "random"=>format!("select(0.0,1.0,ng_random({ix},{seed},0u)<clamp({chance},0.0,1.0))"),
+                    "threshold"=>format!("ng_select_threshold({weight},{threshold},{soft})"),
+                    _=>{
+                        let x=match mode.as_str(){
+                            "row"=>"floor(f32(ng_i)/max(ng_current.columns,1.0))",
+                            "column"=>"f32(ng_i%max(1u,u32(ng_current.columns)))",
+                            _=>ix
+                        };
+                        format!("(1.0-smoothstep(0.0,{width},max(({start})-{x},{x}-({end}))))")
+                    }
+                };
+                self.put(node,"field",ValueType::Field,format!("select({expr},1.0-{expr},{invert})"),None,false);
+                let field=self.symbols[&PortRef::new(&node.id,"field")].expr.clone();
+                self.put(node,"value",ValueType::Float,field.clone(),None,false);
+                self.put(node,"selected",ValueType::Bool,format!("{field}>=0.5"),None,false);
             }
             InstanceContext => {
                 let seed=input("seed").expr;

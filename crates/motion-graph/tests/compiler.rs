@@ -178,6 +178,40 @@ fn graph_for(operation: NodeOp) -> GraphDocument {
 }
 
 #[test]
+fn text_units_and_instance_selector_modes() {
+    let count=|unit|text::instance_count("A AB\n\n中 文",unit,"0123");
+    assert_eq!(count("character"),Some(5));
+    assert_eq!(count("word"),Some(4));
+    assert_eq!(count("line"),Some(2));
+    assert_eq!(count("invalid"),None);
+    assert!(text::instance_count("A","line","").is_none());
+    assert_eq!(text::instance_count(&"A".repeat(256),"character","0"),Some(256));
+    assert_eq!(text::instance_count(&"A".repeat(257),"character","0"),None);
+    let mut graph=graph_for(NodeOp::Time);
+    graph.nodes.clear();
+    graph.connections.clear();
+    graph.public_parameters.clear();
+    graph.format_version=2;
+    for (id,op) in [
+        ("selector",NodeOp::InstanceSelector {mode:"range".into()}),
+        ("preview",NodeOp::InstanceFieldPreview),
+        ("output",NodeOp::ColorOutput),
+    ] {
+        let mut node=Node::new(id,op);
+        node.input_defaults=authoring_input_defaults(&node.operation);
+        graph.nodes.push(node);
+    }
+    graph.connections.extend([
+        Connection::new("selector","field","preview","field"),
+        Connection::new("preview","color","output","color"),
+    ]);
+    for mode in ["range","odd","even","step","row","column","threshold","random"] {
+        graph.nodes[0].operation=NodeOp::InstanceSelector {mode:mode.into()};
+        compile(&graph,&CompileOptions::default()).unwrap();
+    }
+}
+
+#[test]
 fn animation_controls_compile_with_implicit_and_connected_clocks() {
     let mut graph = graph_for(NodeOp::Time);
     graph.nodes.clear();

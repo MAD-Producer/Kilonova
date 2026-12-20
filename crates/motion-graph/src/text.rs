@@ -12,9 +12,40 @@ pub fn grid(count: usize) -> (u32, u32) {
     (columns, n.div_ceil(columns))
 }
 
+pub fn token_ranges(line:&str,unit:&str)->Vec<std::ops::Range<usize>>{
+    let mut tokens=Vec::new();
+    let mut start=None;
+    let mut len=0;
+    for (i,c) in line.chars().enumerate(){
+        len=i+1;
+        if c.is_whitespace(){
+            if let Some(first)=start.take(){tokens.push(first..i);}
+        }else if unit=="character" {tokens.push(i..i+1);}
+        else {start.get_or_insert(i);}
+    }
+    if let Some(first)=start {tokens.push(first..len);}
+    if unit=="line" && !tokens.is_empty(){return vec![0..len];}
+    tokens
+}
+
+pub fn instance_count(text:&str,unit:&str,alphabet:&str)->Option<usize>{
+    if !matches!(unit,"character"|"word"|"line") || text.chars().count()>MAX_CHARS ||
+        text.chars().any(|c|c!='\n'&&c.is_control()) || alphabet.chars().any(char::is_control) ||
+        !(1..=128).contains(&alphabet.chars().count()) {return None;}
+    Some(text.split('\n').map(|line|token_ranges(line,unit).len()).sum())
+}
+
 pub(crate) fn validate(node: &Node, atlas: &GraphImage) -> Result<()> {
     let (text, font, indexed) = match &node.operation {
         NodeOp::Text { text, font, .. } => (text, font, false),
+        NodeOp::InstanceText {text,font,unit,alphabet,..} => {
+            let count=instance_count(text,unit,alphabet);
+            if count.is_none() || font.trim().is_empty() || font.len()>256 || font.chars().any(char::is_control) ||
+                atlas.width()< (count.unwrap()+alphabet.chars().count()) as u32 || atlas.height()<CELL+4 {
+                return Err(Error::invalid(ErrorCode::InvalidValue,Some(&node.id),Some("text"),"invalid text instance layout"));
+            }
+            return Ok(());
+        }
         NodeOp::GlyphAt { text, font, .. } => (text, font, true),
         _ => return Ok(()),
     };

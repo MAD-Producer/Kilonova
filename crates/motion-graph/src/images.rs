@@ -280,6 +280,7 @@ pub(crate) fn references(nodes: &[Node], images: &mut BTreeSet<String>) {
         match &node.operation {
             NodeOp::ImageAsset { image }
             | NodeOp::Text { image, .. }
+            | NodeOp::InstanceText { image, .. }
             | NodeOp::GlyphAt { image, .. } => {
                 images.insert(image.clone());
             }
@@ -351,6 +352,7 @@ impl GraphDocument {
                 match &node.operation {
                     NodeOp::ImageAsset { image }
                     | NodeOp::Text { image, .. }
+                    | NodeOp::InstanceText { image, .. }
                     | NodeOp::GlyphAt { image, .. } if !images.contains_key(image) => {
                         return Err(Error::invalid(
                             ErrorCode::InvalidValue,
@@ -359,7 +361,7 @@ impl GraphDocument {
                             "graph image resource is missing",
                         ));
                     }
-                    NodeOp::Text { image, .. } | NodeOp::GlyphAt { image, .. } => {
+                    NodeOp::Text { image, .. } | NodeOp::GlyphAt { image, .. } | NodeOp::InstanceText { image, .. } => {
                         crate::text::validate(node, &images[image])?;
                     }
                     NodeOp::Group { graph } => check(&graph.nodes, images)?,

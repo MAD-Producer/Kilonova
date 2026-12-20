@@ -193,6 +193,30 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("center", InputValue::Vec2([0.5,0.5]));
             add("angle", InputValue::Float(-90.));
         }
+        NodeOp::InstanceSelector { .. } => {
+            add("start", InputValue::Float(0.));
+            add("end", InputValue::Float(3.));
+            add("step", InputValue::Float(3.));
+            add("chance", InputValue::Float(0.5));
+            add("seed", InputValue::Float(17.));
+            add("weight", InputValue::Float(0.));
+            add("threshold", InputValue::Float(0.5));
+            add("softness", InputValue::Float(0.));
+            add("invert", InputValue::Bool(false));
+        }
+        NodeOp::InstanceText { .. } => {
+            add("size", InputValue::Float(160.));
+            add("center", InputValue::Vec2([0.5,0.5]));
+            add("leading", InputValue::Float(1.25));
+            add("color", InputValue::Color([1.,1.,1.,1.]));
+            add("glyph", InputValue::Float(-1.));
+        }
+        NodeOp::CharacterReplace { .. } => {
+            add("progress", InputValue::Float(0.));
+            add("speed", InputValue::Float(12.));
+            add("seed", InputValue::Float(17.));
+            add("index", InputValue::Float(0.));
+        }
         NodeOp::InstanceContext => {
             add("seed", InputValue::Float(17.));
         }

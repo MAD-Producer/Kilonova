@@ -61,16 +61,19 @@ pub fn atlas(paths: &[&NodeOp], slot: usize) -> Result<(Vec<u8>,String)> {
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(&pixels,WIDTH as u32,paths.len() as u32*2,image::ExtendedColorType::Rgba8)
         .map_err(|_|Error::invalid(ErrorCode::Publication,None,None,"path atlas encoding failed"))?;
-    let shader=r#"
+    let mut shader=r#"
 fn ng_axis(x:i32,y:i32)->f32{
     let bytes=round(textureLoad(resourceSLOT,vec2<i32>(x,y),0).rgb*255.0);
     return dot(bytes,vec3<f32>(1.0,256.0,65536.0))/524287.0-16.0;
 }
+ "#.replace("SLOT",&slot.to_string());
+    if paths.iter().any(|op|matches!(op,NodeOp::InstancePathField { .. })) {
+        shader.push_str(r#"
 fn ng_path_weight(p:vec2<f32>,row:i32,radius:f32)->f32{
     var a=vec2<f32>(ng_axis(0,row),ng_axis(0,row+1))*fx.size.xy;
     var dist=1.0e30;
-    for(var k=1;k<=48;k=k+1){
-        let i=(k*2047+24)/48;
+    for(var ng_segment=1;ng_segment<=48;ng_segment=ng_segment+1){
+        let i=(ng_segment*2047+24)/48;
         let b=vec2<f32>(ng_axis(i,row),ng_axis(i,row+1))*fx.size.xy;
         let v=b-a;
         let delta=p-a-v*clamp(dot(p-a,v)/max(dot(v,v),1.0e-8),0.0,1.0);
@@ -79,6 +82,9 @@ fn ng_path_weight(p:vec2<f32>,row:i32,radius:f32)->f32{
     }
     return 1.0-smoothstep(0.0,max(radius,0.00001),sqrt(dist));
 }
+"#);
+    }
+    shader.push_str(r#"
 fn ng_spline_at(base:ng_instance,idx:f32,row:i32,offset:f32,follow:bool,cycle:bool)->ng_instance{
     var item=base;
     let phase=select(clamp(idx/max(1.0,base.count-1.0)+offset,0.0,1.0),fract(idx/base.count+fract(offset)),cycle);
@@ -91,6 +97,6 @@ fn ng_spline_at(base:ng_instance,idx:f32,row:i32,offset:f32,follow:bool,cycle:bo
     if follow && dot(delta,delta)>1.0e-10 {item.angle=atan2(delta.y,delta.x);}
     return item;
 }
-"#.replace("SLOT",&slot.to_string());
+"#);
     Ok((png,shader))
 }
