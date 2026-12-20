@@ -311,6 +311,62 @@ fn spline_resources_survive_serialization_and_reject_bad_paths() {
 }
 
 #[test]
+fn composite_shapes_scope_materials_and_bound_expansion() {
+    let mut graph = graph_for(NodeOp::Time);
+    graph.format_version = 2;
+    graph.nodes.clear();
+    graph.public_parameters.clear();
+    graph.connections.clear();
+    for (id, op) in [
+        ("input", NodeOp::Image { source: ImageSource::Input }),
+        ("local", NodeOp::InstanceLocal),
+        ("sample", NodeOp::SampleImage { coordinates: SampleCoordinates::Uv }),
+        ("shape", NodeOp::InstanceSurface),
+        ("shift", NodeOp::ShapeTransform),
+        ("pair", NodeOp::ShapeMerge),
+        ("context", NodeOp::InstanceContext),
+        ("choose", NodeOp::ShapeSelect),
+        ("grid", NodeOp::InstanceGrid),
+        ("render", NodeOp::InstanceRender),
+        ("out", NodeOp::ColorOutput),
+    ] {
+        let mut node = Node::new(id, op);
+        node.input_defaults = authoring_input_defaults(&node.operation);
+        graph.nodes.push(node);
+    }
+    graph.connections.extend([
+        Connection::new("input","image","sample","image"),
+        Connection::new("local","uv","sample","coordinate"),
+        Connection::new("sample","color","shape","color"),
+        Connection::new("shape","shape","shift","source"),
+        Connection::new("shift","shape","pair","a"),
+        Connection::new("shape","shape","pair","b"),
+        Connection::new("pair","shape","choose","a"),
+        Connection::new("shift","shape","choose","b"),
+        Connection::new("context","index","choose","index"),
+        Connection::new("choose","shape","grid","shape"),
+        Connection::new("grid","instances","render","instances"),
+        Connection::new("render","color","out","color"),
+    ]);
+    let mut graph = GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
+    compile(&graph, &CompileOptions::default()).unwrap();
+    graph.connections.push(Connection::new("local","position","shift","shift"));
+    assert!(compile(&graph, &CompileOptions::default()).is_err());
+    graph.connections.pop();
+    let mut prior="shape".to_owned();
+    for i in 0..12 {
+        let name=format!("pair_{i}");
+        graph.nodes.push(Node::new(&name,NodeOp::ShapeMerge));
+        for port in ["a","b"] {
+            graph.connections.push(Connection::new(&prior,"shape",&name,port));
+        }
+        prior=name;
+    }
+    graph.connections[3].from.node=prior;
+    assert!(compile(&graph, &CompileOptions::default()).is_err());
+}
+
+#[test]
 fn local_surface_and_image_render_on_paths() {
     let mut graph = graph_for(NodeOp::Time);
     graph.format_version = 2;
