@@ -311,6 +311,43 @@ fn spline_resources_survive_serialization_and_reject_bad_paths() {
 }
 
 #[test]
+fn path_shapes_share_storage_and_validate_styles() {
+    let mut graph = graph_for(NodeOp::Time);
+    graph.format_version = 2;
+    graph.nodes.clear();
+    graph.public_parameters.clear();
+    graph.connections.clear();
+    let curve = NodeOp::PathShape {
+        knots: vec![[[0.1,0.5];3], [[0.5,0.1];3], [[0.9,0.8];3]],
+        closed: true, uniform: true, aspect: 1.0, cap: "square".into(), join: "bevel".into(),
+    };
+    for (id,op) in [
+        ("first",curve.clone()),("second",curve),("ctx",NodeOp::InstanceContext),
+        ("pair",NodeOp::ShapeMerge),("grid",NodeOp::InstanceGrid),
+        ("render",NodeOp::InstanceRender),("out",NodeOp::ColorOutput),
+    ] {
+        let mut node=Node::new(id,op);
+        node.input_defaults=authoring_input_defaults(&node.operation);
+        graph.nodes.push(node);
+    }
+    graph.connections.extend([
+        Connection::new("ctx","index","first","offset"),
+        Connection::new("first","shape","pair","a"),
+        Connection::new("second","shape","pair","b"),
+        Connection::new("pair","shape","grid","shape"),
+        Connection::new("grid","instances","render","instances"),
+        Connection::new("render","color","out","color"),
+    ]);
+    let mut graph=GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
+    let compiled=compile(&graph,&CompileOptions::default()).unwrap();
+    assert_eq!(compiled.report.package_resource_textures,1);
+    if let NodeOp::PathShape {cap,..}=&mut graph.nodes[0].operation {
+        *cap="unknown".into();
+    }
+    assert!(compile(&graph,&CompileOptions::default()).is_err());
+}
+
+#[test]
 fn composite_shapes_scope_materials_and_bound_expansion() {
     let mut graph = graph_for(NodeOp::Time);
     graph.format_version = 2;

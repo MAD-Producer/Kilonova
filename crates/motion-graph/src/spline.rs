@@ -44,12 +44,47 @@ fn sample(knots: &[Knot], closed: bool, uniform: bool, aspect: f32) -> Vec<[f64;
     }).collect()
 }
 
+fn path_table(knots: &[Knot], closed: bool, uniform: bool, aspect: f32) -> Vec<[f64;2]> {
+    let n=knots.len()-usize::from(!closed);
+    let mut line=vec![[0.0;2];WIDTH];
+    let mut lengths=vec![0.0];
+    line[0]=knots[0][0].map(f64::from);
+    let mut k=0;
+    for i in 0..n {
+        let [a,_,b]=knots[i];
+        let [d,c,_]=knots[(i+1)%knots.len()];
+        let steps=if a==b && c==d {1} else {(256/n).min(48)};
+        for j in 1..=steps {
+            let t=j as f64/steps as f64;
+            let u=1.0-t;
+            let p=[0,1].map(|axis|u*u*u*a[axis] as f64+3.0*u*u*t*b[axis] as f64+
+                3.0*u*t*t*c[axis] as f64+t*t*t*d[axis] as f64);
+            let delta=((p[0]-line[k][0])*aspect as f64).hypot(p[1]-line[k][1]);
+            if delta<1e-10 {continue;}
+            lengths.push(lengths[k]+if uniform {delta} else {1.0/steps as f64});
+            k+=1;
+            line[k]=p;
+        }
+    }
+    for i in 0..=k {line[512+i][0]=lengths[i]/lengths[k].max(1e-10);}
+    line[1024][0]=k as f64/256.0;
+    line
+}
+
 pub fn atlas(paths: &[&NodeOp], slot: usize) -> Result<(Vec<u8>,String)> {
     let mut pixels = Vec::with_capacity(paths.len()*WIDTH*8);
+    let mut max_segments=1;
     for op in paths {
-        let (NodeOp::InstanceSpline {knots,closed,uniform,aspect} |
-            NodeOp::InstancePathField {knots,closed,uniform,aspect}) = op else { unreachable!() };
-        let line=sample(knots,*closed,*uniform,*aspect);
+        let line=match op {
+            NodeOp::InstanceSpline {knots,closed,uniform,aspect} |
+            NodeOp::InstancePathField {knots,closed,uniform,aspect} => sample(knots,*closed,*uniform,*aspect),
+            NodeOp::PathShape {knots,closed,uniform,aspect,..} => {
+                let line=path_table(knots,*closed,*uniform,*aspect);
+                max_segments=max_segments.max((line[1024][0]*256.0) as usize);
+                line
+            }
+            _=>unreachable!()
+        };
         for axis in 0..2 {
             for p in &line {
                 let bytes = (((p[axis]+16.0)*524287.0).round() as u32).to_le_bytes();
@@ -67,6 +102,9 @@ fn ng_axis(x:i32,y:i32)->f32{
     return dot(bytes,vec3<f32>(1.0,256.0,65536.0))/524287.0-16.0;
 }
  "#.replace("SLOT",&slot.to_string());
+    if paths.iter().any(|op|matches!(op,NodeOp::PathShape { .. })) {
+        shader.push_str(&include_str!("paint_path.wgsl").replace("PATH_LIMIT",&max_segments.to_string()));
+    }
     if paths.iter().any(|op|matches!(op,NodeOp::InstancePathField { .. })) {
         shader.push_str(r#"
 fn ng_path_weight(p:vec2<f32>,row:i32,radius:f32)->f32{

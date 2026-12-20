@@ -415,6 +415,15 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
             ],
         ),
         NodeOp::InstanceLocal => (vec![], vec![("position", ValueType::Vec2), ("uv", ValueType::Vec2)]),
+        NodeOp::PathShape {knots,aspect,cap,join,..} => {
+            crate::spline::validate(&node.id,knots,*aspect)?;
+            if !matches!(cap.as_str(),"round"|"butt"|"square") || !matches!(join.as_str(),"round"|"bevel") {
+                return Err(Error::invalid(ErrorCode::InvalidValue,Some(&node.id),None,"invalid path cap or join"));
+            }
+            (vec![("half_size",ValueType::Vec2),("stroke",ValueType::Color),("fill",ValueType::Color),
+                ("width",ValueType::Float),("start",ValueType::Float),("end",ValueType::Float),("offset",ValueType::Float)],
+                vec![("shape",ValueType::Shape)])
+        }
         NodeOp::InstanceSurface => (vec![("color", ValueType::Color), ("half_size", ValueType::Vec2)], vec![("shape", ValueType::Shape)]),
         NodeOp::InstanceImage => (vec![("image", ValueType::Image), ("half_size", ValueType::Vec2)], vec![("shape", ValueType::Shape)]),
         NodeOp::InstanceLinear => {
@@ -1243,7 +1252,7 @@ fn compile_plan(
     let mut splines = Vec::new();
     let mut rows = BTreeMap::new();
     for id in &emission {
-        if matches!(nodes[id.as_str()].operation, NodeOp::InstancePathField { .. }) {
+        if matches!(nodes[id.as_str()].operation, NodeOp::InstancePathField { .. } | NodeOp::PathShape { .. }) {
             builder.path_rows.insert(id.clone(),splines.len()*2);
             splines.push(&nodes[id.as_str()].operation);
         }
@@ -1259,7 +1268,7 @@ fn compile_plan(
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"use an effector for per-instance text transforms"));
             }
             builder.emit(node)?;
-        } else if matches!(node.operation,NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform) {
+        } else if matches!(node.operation,NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform | NodeOp::PathShape { .. }) {
             if uses_local {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"shape placement cannot depend on its own local coordinates"));
             }
@@ -1343,7 +1352,7 @@ fn compile_plan(
                 builder.emit(nodes[name.as_str()])?;
             }
             let item = builder.input(id, "instances").expr;
-            if matches!(nodes[shape.as_str()].operation, NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform) {
+            if matches!(nodes[shape.as_str()].operation, NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform | NodeOp::PathShape { .. }) {
                 builder.code.push_str(&format!("        let child_p=ng_local_point({item},p);\n        let child_s=min(abs({item}.scale.x),abs({item}.scale.y));\n        if child_s<0.00001 {{continue;}}\n        let child_tint={item}.shape.color;\n"));
                 builder.draw_shape(&nodes, &local, &shape, &acc, "child_p", "child_s", &mut expanded, 0)?;
                 builder.code.push_str("    }\n");
@@ -2082,6 +2091,20 @@ impl<'a> Builder<'a> {
             let leaf_p=ng_local*{scale};
 "#));
                 let material=match op {
+                    NodeOp::PathShape {knots,closed,cap,join,..} => {
+                        let row=self.path_rows[id];
+                        let bounds=knots.iter().flatten().fold([0.0f32;2],|b,k|[0,1].map(|i|b[i].max((2.0*k[i]-1.0).abs())));
+                        let [extent,width,stroke,fill,start,end,offset]=["half_size","width","stroke","fill","start","end","offset"].map(|p|self.input(id,p).expr);
+                        let cap=match cap.as_str() {"round"=>0,"square"=>2,_=>1};
+                        let rounded=join=="round";
+                        self.code.push_str(&format!(r#"
+            let path_size=abs({extent});
+            leaf.shape.extent=path_size*vec2<f32>({:?},{:?})+vec2<f32>(abs({width})+2.0/{scale});
+            if all(abs(ng_local)<=leaf.shape.extent) {{
+"#,bounds[0],bounds[1]));
+                        self.samples+=4;
+                        format!("ng_paint_path(ng_local,{row},path_size,{scale},{width},ng_to_straight({stroke}),ng_to_straight({fill}),{start},{end},{offset},{closed},{cap},{rounded})")
+                    }
                     NodeOp::InstanceSurface | NodeOp::InstanceImage => {
                         self.code.push_str("            if !ng_outside(leaf,leaf_p) {\n                let ng_uv=ng_local/(2.0*max(abs(leaf.shape.extent),vec2<f32>(0.00001)))+vec2<f32>(0.5);\n");
                         let outer=std::mem::take(&mut self.cache);
@@ -2559,7 +2582,7 @@ impl<'a> Builder<'a> {
                     });
                 }
             }
-            ShapeMerge | ShapeSelect | ShapeTransform => self.put(node,"shape",ValueType::Shape,"ng_shape(vec2<f32>(0.0),0.0,vec4<f32>(1.0))".into(),None,false),
+            ShapeMerge | ShapeSelect | ShapeTransform | PathShape { .. } => self.put(node,"shape",ValueType::Shape,"ng_shape(vec2<f32>(0.0),0.0,vec4<f32>(1.0))".into(),None,false),
             InstanceShape => self.put(node,"shape",ValueType::Shape,format!("ng_shape({},{},ng_to_straight({}))",input("half_size").expr,input("radius").expr,input("color").expr),None,false),
             InstanceLocal => {
                 self.put(node,"position",ValueType::Vec2,"ng_local".into(),None,false);

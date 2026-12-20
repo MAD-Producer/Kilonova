@@ -183,6 +183,15 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("rotation", InputValue::Float(0.));
             add("scale", InputValue::Vec2([1.,1.]));
         }
+        NodeOp::PathShape { .. } => {
+            add("half_size", InputValue::Vec2([160.,90.]));
+            add("width", InputValue::Float(8.));
+            add("stroke", InputValue::Color([1.,0.55,0.15,1.]));
+            add("fill", InputValue::Color([0.15,0.35,0.95,0.]));
+            add("start", InputValue::Float(0.));
+            add("end", InputValue::Float(1.));
+            add("offset", InputValue::Float(0.));
+        }
         NodeOp::InstanceShape => {
             add("half_size", InputValue::Vec2([65.,40.]));
             add("radius", InputValue::Float(22.));
