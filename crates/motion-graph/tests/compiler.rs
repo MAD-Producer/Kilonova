@@ -670,6 +670,18 @@ fn instance_fields_compile_in_the_renderers_scope() {
 }
 
 #[test]
+fn uv_warps_do_not_add_texture_reads() {
+    for mode in ["vector","map","turbulence","twirl","lens"] {
+        let fresh=graph_for(NodeOp::UvWarp{mode:mode.into()});
+        let result=compile(&fresh,&CompileOptions::default()).unwrap();
+        assert_eq!(result.report.graph_sample_sites,0,"{mode}");
+        compile_editable(&fresh,&CompileOptions::default()).unwrap();
+    }
+    let invalid=Node::new("bad",NodeOp::UvWarp{mode:"unknown".into()});
+    assert!(node_ports(&invalid,&[]).is_err());
+}
+
+#[test]
 fn filter_modes_compile_and_respect_budgets() {
     for (op,taps) in [
         (NodeOp::Blur{mode:"gaussian".into()},169),

@@ -17,6 +17,18 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
         values.insert(port.into(), value);
     };
     match operation {
+        NodeOp::UvWarp { .. } => {
+            add("strength", InputValue::Float(1.));
+            add("vector", InputValue::Vec2([32.,0.]));
+            add("map", InputValue::Color([0.5,0.5,0.,1.]));
+            add("amount", InputValue::Float(48.));
+            add("size", InputValue::Float(128.));
+            add("offset", InputValue::Vec2([0.,0.]));
+            add("seed", InputValue::Float(0.));
+            add("center", InputValue::Vec2([0.5,0.5]));
+            add("radius", InputValue::Float(300.));
+            add("angle", InputValue::Float(180.));
+        }
         NodeOp::UvMapping => {
             add("translation", InputValue::Vec2([0.; 2]));
             add("rotation", InputValue::Float(0.));

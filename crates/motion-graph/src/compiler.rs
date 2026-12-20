@@ -195,6 +195,14 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
         NodeOp::Color { .. } => (vec![], vec![("value", ValueType::Color)]),
         NodeOp::Bool { .. } => (vec![], vec![("value", ValueType::Bool)]),
         NodeOp::Image { .. } | NodeOp::ImageAsset { .. } => (vec![], vec![("image", ValueType::Image)]),
+        NodeOp::UvWarp { mode } => {
+            filters::check(node,"mode",mode,&["vector","map","turbulence","twirl","lens"])?;
+            (vec![("coordinate",ValueType::Vec2),("strength",ValueType::Float),
+                ("vector",ValueType::Vec2),("map",ValueType::Color),("amount",ValueType::Float),
+                ("size",ValueType::Float),("offset",ValueType::Vec2),("seed",ValueType::Float),
+                ("center",ValueType::Vec2),("radius",ValueType::Float),("angle",ValueType::Float)],
+                vec![("value",ValueType::Vec2)])
+        }
         NodeOp::UvMapping => (
             vec![("coordinate", ValueType::Vec2), ("translation", ValueType::Vec2),
                 ("rotation", ValueType::Float), ("scale", ValueType::Vec2), ("pivot", ValueType::Vec2)],
@@ -1916,9 +1924,37 @@ fn ng_dynamics(progress:f32,strength:f32,decay:f32,frequency:f32,mode:u32)->f32{
     if plan
         .reachable_nodes
         .iter()
-        .any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Noise { .. } | NodeOp::InstanceNoise))
+        .any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Noise { .. } | NodeOp::InstanceNoise)
+            || matches!(&nodes[id.as_str()].operation, NodeOp::UvWarp { mode } if mode=="turbulence"))
     {
         support.push_str(include_str!("noise.wgsl"));
+    }
+    if used(|op| matches!(op,NodeOp::UvWarp {mode} if mode=="turbulence")) {
+        support.push_str(r#"
+fn ng_warp_noise(q:vec2<f32>,s:u32)->vec2<f32>{
+    return vec2<f32>(ng_noise(q,s,1u),ng_noise(q+vec2<f32>(19.35,5.73),s^789221u,1u))*2.0-vec2<f32>(1.0);
+}
+fn ng_turbulence(uv:vec2<f32>,size:f32,shift:vec2<f32>,seed:f32)->vec2<f32>{
+    let q=(uv*fx.size.xy+shift)/max(abs(size),1.0);
+    let s=u32(clamp(floor(seed),0.0,65535.0));
+    return (4.0*ng_warp_noise(q,s)+2.0*ng_warp_noise(q*2.0,s+1u)+ng_warp_noise(q*4.0,s+2u))/7.0;
+}
+"#);
+    }
+    if used(|op| matches!(op,NodeOp::UvWarp {mode} if mode=="twirl" || mode=="lens")) {
+        support.push_str(r#"
+fn ng_warp_radial(uv:vec2<f32>,center:vec2<f32>,radius:f32,strength:f32,angle:f32,lens:bool)->vec2<f32>{
+    let d=(uv-center)*fx.size.xy;
+    let r=length(d);
+    if strength==0.0 || r>=radius {return uv;}
+    let t=r/radius;
+    let w=(1.0-t*t)*(1.0-t*t);
+    if lens {return uv-d*(clamp(strength,-1.0,1.0)*w)/fx.size.xy;}
+    let a=radians(angle)*strength*w;
+    let c=cos(a)-1.0;
+    return uv+(c*d+sin(a)*vec2<f32>(-d.y,d.x))/fx.size.xy;
+}
+"#);
     }
     if plan
         .reachable_nodes
@@ -2600,6 +2636,17 @@ impl<'a> Builder<'a> {
                 None,
                 false,
             ),
+            UvWarp { mode } => {
+                let uv=input("coordinate").expr;
+                let k=input("strength").expr;
+                let expr=match mode.as_str() {
+                    "vector"=>format!("({uv}+{}*{k}/fx.size.xy)",input("vector").expr),
+                    "map"=>format!("({uv}+(ng_to_straight({0}).rg*2.0-vec2<f32>(1.0))*{0}.a*{1}*{k}/fx.size.xy)",input("map").expr,input("amount").expr),
+                    "turbulence"=>format!("({uv}+ng_turbulence({uv},{},{},{})*{}*{k}/fx.size.xy)",input("size").expr,input("offset").expr,input("seed").expr,input("amount").expr),
+                    _=>format!("ng_warp_radial({uv},{},{},{k},{},{})",input("center").expr,input("radius").expr,if mode=="lens" {"0.0".into()}else{input("angle").expr},mode=="lens"),
+                };
+                self.put(node,"value",ValueType::Vec2,expr,None,false);
+            }
             UvMapping => {
                 self.put(node, "value", ValueType::Vec2,
                     format!("ng_uv_mapping({},{},{},{},{})", input("coordinate").expr,

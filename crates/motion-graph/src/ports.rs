@@ -316,7 +316,7 @@ fn semantic(
             NodeOp::Atan2 if id == "angle" => Angle,
             NodeOp::Project3D if id == "position" => PositionPixels,
             NodeOp::Project3D if id == "depth" => SizePixels,
-            NodeOp::Uv | NodeOp::UvMapping => Uv,
+            NodeOp::Uv | NodeOp::UvMapping | NodeOp::UvWarp { .. } => Uv,
             NodeOp::Resolution => SizePixels,
             NodeOp::Clock if id == "seconds" => Seconds,
             NodeOp::Clock if id == "frame" => Frame,
@@ -363,6 +363,10 @@ fn semantic(
         };
     }
     match (op, id) {
+        (NodeOp::UvWarp { .. }, "coordinate" | "center") => Uv,
+        (NodeOp::UvWarp { .. }, "angle") => Angle,
+        (NodeOp::UvWarp { .. }, "vector" | "amount" | "size" | "offset" | "radius") => SizePixels,
+        (NodeOp::UvWarp { .. }, "map") => Color,
         (NodeOp::UvMapping, "coordinate" | "translation" | "pivot") => Uv,
         (NodeOp::UvMapping, "rotation") => Angle,
         (NodeOp::Gradient { .. }, "coordinate" | "start" | "end") => Uv,
@@ -766,6 +770,22 @@ fn help(op: &NodeOp, id: &str, output: bool, semantic: PortSemantic) -> Help {
             _ => ("通道", "Channel", "按此列的插值方式读取关键点表。", "Channel value evaluated using this column's interpolation."),
         };
     }
+    if matches!(op, NodeOp::UvWarp { .. }) {
+        return match id {
+            "coordinate"=>("采样 UV","Sample UV","接 UV 坐标或上游扭曲结果","Normalized UV or previous warp"),
+            "strength"=>("强度","Strength","0 保持原图。镜头范围 −1 到 1，正值放大中心","Zero bypasses. Lens uses −1 to 1, positive magnifies"),
+            "vector"=>("位移","Displacement","采样偏移像素，正值向右下采样","Sample offset in pixels, positive right and down"),
+            "map"=>("位移贴图","Map","红绿通道控制 XY，0.5 中性，透明区域不偏移","RG controls XY, 0.5 neutral, weighted by alpha"),
+            "amount"=>("幅度","Amount","位移幅度，单位为设计像素","Displacement in design pixels"),
+            "size"=>("纹理尺寸","Scale","噪声基频的像素尺寸","Base noise wavelength in pixels"),
+            "offset"=>("流动偏移","Offset","平移噪声场，可连接时间动画","Translate the noise field in pixels"),
+            "seed"=>("种子","Seed","0 到 65535 的整数","Integer from 0 to 65535"),
+            "center"=>("中心 UV","Center","归一化轴心","Normalized pivot"),
+            "radius"=>("半径","Radius","范围外保留原图，单位为设计像素","Outside this pixel radius UVs remain unchanged"),
+            "angle"=>("旋转角度","Angle","中心采样旋转角度，向边缘平滑衰减","Sample angle in degrees fading to zero at boundary"),
+            _=>("扭曲 UV","Warped UV","连接图像采样的坐标端口","Connect to sample image coordinates"),
+        };
+    }
     if matches!(op, NodeOp::UvMapping) {
         return match (output, id) {
             (false, "coordinate") => ("采样 UV", "Sample UV", "归一化采样坐标，X 向右、Y 向下；必须显式连接。", "Normalized sample coordinates, X right and Y down; connect explicitly."),
@@ -1084,6 +1104,7 @@ pub fn node_description(operation: &NodeOp) -> (&'static str, &'static str) {
         NodeOp::Resolution => ("输出原图层逻辑像素尺寸 (宽,高)，不是预览纹理尺寸。","Outputs original layer logical-pixel dimensions (width,height), not preview texture size."),
         NodeOp::Position => ("输出当前片元的图层逻辑像素位置；左上为原点，X 向右、Y 向下。","Outputs the fragment's layer logical-pixel position; top-left origin, X right and Y down."),
         NodeOp::Uv => ("输出 Position / Resolution 的归一化 UV；使用像素距离场时需要显式换算。","Outputs normalized Position / Resolution UV; explicitly convert when using pixel distance fields."),
+        NodeOp::UvWarp { .. } => ("按矢量、RG 贴图、湍流、旋涡或镜头扭曲采样坐标。可串联后统一采样。","Warp UVs with a vector, RG map, turbulence, twirl or lens. Chain before sampling."),
         NodeOp::UvMapping => ("对归一化 UV 先绕轴心缩放，再按角度旋转，最后平移；这是采样坐标变换，负缩放可翻转图像。","Scale normalized UV around the pivot, rotate in degrees, then translate. This transforms sample coordinates; negative scale mirrors the image."),
         NodeOp::Image{source:ImageSource::Input} => ("当前效果 pass 的宿主输入图像句柄；通过 Sample Image 读取像素。","Host input-image handle for the current effect pass; read pixels with Sample Image."),
         NodeOp::Image{source:ImageSource::Source} => ("效果链原始图层图像句柄；与当前 pass 输入来源不同。","Original layer-image handle before the effect chain, distinct from the current pass input."),
