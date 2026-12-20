@@ -590,6 +590,9 @@ fn instance_fields_compile_in_the_renderers_scope() {
             let prepared = compile(&graph, &CompileOptions::default()).unwrap();
             let shader = motion_effects::shader::compile(&prepared.source, "graph_fx").unwrap();
             assert!(shader.instance_program().is_some());
+            let hint = shader.instance_workload().unwrap();
+            assert_eq!(hint.weight, 2);
+            assert_eq!(hint.instances(&[]), Some(if hint.grid { 18 } else { 12 }));
             let mut limits = CompileOptions::default();
             limits.max_shader_bytes = prepared.source.len() - 1;
             let portable = compile(&graph, &limits).unwrap();

@@ -1486,7 +1486,29 @@ fn compile_plan(
                         fetch.push_str(&format!("{info}        let ng_alphabet={alphabet_len}.0;\n"));
                     }
                     fetch.push_str(&format!("        let {item}=ng_instance_fetch(ng_index_source);\n"));
-                    instance_kernel = Some((setup_start..setup_end, kernel, fetch));
+                    let grid = matches!(nodes[source].operation, NodeOp::InstanceGrid);
+                    let mut work = shader::InstanceWorkload { count: 0, parameter: None, grid, weight: 1 };
+                    for name in &chain {
+                        work.weight += match nodes[name.as_str()].operation {
+                            NodeOp::InstanceNoise | NodeOp::InstanceLayer { .. } | NodeOp::InstancePathField { .. } => 3,
+                            NodeOp::InstanceTransform | NodeOp::InstanceMorph => 1,
+                            _ => 0,
+                        };
+                    }
+                    if let NodeOp::InstanceText { text, unit, alphabet, .. } = &nodes[source].operation {
+                        work.count = crate::text::instance_count(text, unit, alphabet).unwrap() as u32;
+                    } else {
+                        let port = if grid { "grid" } else { "copies" };
+                        if let Some(value) = builder.input(source, port).constant {
+                            let size = |n: f32| n.round_ties_even().clamp(1., 256.) as u32;
+                            work.count = (size(value[0]) * if grid { size(value[1]) } else { 1 }).min(256);
+                        } else if let Some(from) = builder.incoming.get(&PortRef::new(source, port)) {
+                            if let NodeOp::Parameter { parameter } = &nodes[from.node.as_str()].operation {
+                                work.parameter = Some(builder.slots[parameter] as u32);
+                            }
+                        }
+                    }
+                    instance_kernel = Some((setup_start..setup_end, work.declaration() + &kernel, fetch));
                 }
             }
             builder.symbols = original;

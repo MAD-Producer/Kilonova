@@ -20,7 +20,46 @@ pub const INSTANCE_FETCH: &str = "fn ng_instance_fetch(i:u32)->ng_instance{retur
 pub const INSTANCE_TABLE_BYTES: u64 = 96 * 256;
 pub const INSTANCE_WORKGROUPS: u32 = 4;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstanceWorkload {
+    pub count: u32,
+    pub parameter: Option<u32>,
+    pub grid: bool,
+    pub weight: u32,
+}
+
+impl InstanceWorkload {
+    const PREFIX: &'static str = "const ng_pose_work_v1=vec4<u32>(";
+
+    pub fn declaration(self) -> String {
+        format!("{}{}u,{}u,{}u,{}u);\n", Self::PREFIX, self.count,
+            self.parameter.unwrap_or(u32::MAX), u32::from(self.grid), self.weight)
+    }
+
+    pub fn instances(self, values: &[[f32; 4]]) -> Option<u32> {
+        if let Some(slot) = self.parameter {
+            let value = values.get(slot as usize)?;
+            let size = |n: f32| n.round_ties_even().clamp(1., 256.) as u32;
+            Some((size(value[0]) * if self.grid { size(value[1]) } else { 1 }).min(256))
+        } else {
+            (self.count > 0).then_some(self.count)
+        }
+    }
+}
+
 impl CompiledShader {
+    pub fn instance_workload(&self) -> Option<InstanceWorkload> {
+        let (_, tail) = self.wgsl.split_once(InstanceWorkload::PREFIX)?;
+        let (data, _) = tail.get(..tail.len().min(64))?.split_once(");")?;
+        let mut fields = data.split(',');
+        let mut next = || fields.next()?.strip_suffix('u')?.parse::<u32>().ok();
+        let (count, slot, grid, weight) = (next()?, next()?, next()?, next()?);
+        if count > 256 || grid > 1 || weight == 0 || weight > 65536 || fields.next().is_some() {
+            return None;
+        }
+        Some(InstanceWorkload { count, parameter: (slot != u32::MAX).then_some(slot), grid: grid == 1, weight })
+    }
+
     pub fn instance_program(&self) -> Option<String> {
         if self.sprite || !self.wgsl.contains(INSTANCE_FETCH) {
             return None;
