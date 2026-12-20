@@ -343,6 +343,17 @@ fn read_and_connect_the_same_morphed_instances(){
     ]);
     let mut graph=GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
     compile(&graph,&CompileOptions::default()).unwrap();
+    let mut contact=Node::new("contact",NodeOp::InstanceCollision);
+    contact.input_defaults=authoring_input_defaults(&contact.operation);
+    graph.nodes.push(contact);
+    for edge in &mut graph.connections {
+        if edge.from.node=="morph" {edge.from.node="contact".into();}
+    }
+    graph.connections.push(Connection::new("morph","instances","contact","instances"));
+    let applied=compile(&graph,&CompileOptions::default()).unwrap();
+    let program=motion_effects::shader::compile(&applied.source,"graph_fx").unwrap().instance_program().unwrap();
+    assert!(program.contains("workgroupBarrier()"));
+    assert_eq!(applied.source.matches("fn ng_contact_base(").count(),1);
     graph.connections.push(Connection::new("ctx","random","read","index"));
     assert!(compile(&graph,&CompileOptions::default()).is_err());
 }

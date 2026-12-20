@@ -496,6 +496,7 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
         NodeOp::InstanceRead => (vec![("instances",ValueType::Instances),("index",ValueType::Float)],
             vec![("position",ValueType::Vec2),("rotation",ValueType::Float),("scale",ValueType::Vec2),("color",ValueType::Color),("count",ValueType::Float)]),
         NodeOp::InstanceMorph => (vec![("instances",ValueType::Instances),("target",ValueType::Instances),("progress",ValueType::Float)],vec![("instances",ValueType::Instances)]),
+        NodeOp::InstanceCollision => (vec![("instances",ValueType::Instances),("radius",ValueType::Float),("strength",ValueType::Float),("range",ValueType::Float),("force",ValueType::Float)],vec![("instances",ValueType::Instances)]),
         NodeOp::InstanceConnect => (vec![("instances",ValueType::Instances),("width",ValueType::Float),("limit",ValueType::Float),("closed",ValueType::Bool),("color",ValueType::Color)],vec![("instances",ValueType::Instances)]),
         NodeOp::InstanceRender => (vec![("instances", ValueType::Instances)], vec![("color", ValueType::Color)]),
         NodeOp::PathRepeat => (
@@ -1256,6 +1257,9 @@ pub(crate) fn compile_preview_mode(
     compile_plan(&view, options, &plan, Some(target), editable, cache)
 }
 
+#[path = "collision.rs"]
+mod collision;
+
 fn compile_plan(
     document: &GraphDocument,
     options: &CompileOptions,
@@ -1284,6 +1288,8 @@ fn compile_plan(
     let mut scoped_paths = BTreeSet::new();
     let mut dense_paths = BTreeSet::new();
     let mut instance_kernel = None;
+    let mut collision_kernel = None;
+    let has_collision = emission.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::InstanceCollision));
     let mut expanded = 0;
     for id in &emission {
         let node = nodes[id.as_str()];
@@ -1344,10 +1350,14 @@ fn compile_plan(
             }
             let mut source=id.as_str();
             let mut links=None;
+            let mut collision = None;
+            let mut transformed = false;
             loop {
                 source=&nodes[builder.incoming[&PortRef::new(source,"instances")].node.as_str()].id;
                 match nodes[source].operation {
-                    NodeOp::InstanceTransform | NodeOp::InstanceMorph=>{},
+                    NodeOp::InstanceTransform | NodeOp::InstanceMorph=>transformed=true,
+                    NodeOp::InstanceCollision if collision.is_none() && !transformed => collision=Some(source),
+                    NodeOp::InstanceCollision => return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"请在所有实例变换和重映射后接入一次实例碰撞")),
                     NodeOp::InstanceConnect if links.is_none()=>links=Some(source),
                     NodeOp::InstanceConnect=>return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"use one connection node per instance chain")),
                     _=>break,
@@ -1396,6 +1406,22 @@ fn compile_plan(
             }
             let item = builder.input(id, "instances").expr;
             let setup_end = builder.code.len();
+            let item = if let Some(name) = collision {
+                if let Some((previous, _)) = &collision_kernel {
+                    if *previous != name {
+                        return Err(Error::invalid(ErrorCode::InvalidValue,Some(name),None,"当前每张图支持一组碰撞实例，可共享给读取、连线和渲染"));
+                    }
+                } else {
+                    if document.connections.iter().any(|e| e.to.node == name && e.to.port != "instances" && scoped.contains(&e.from.node)) {
+                        return Err(Error::invalid(ErrorCode::TypeMismatch,Some(name),None,"碰撞参数须由所有实例共享"));
+                    }
+                    let controls = ["radius","strength","range","force"].map(|p|builder.input(name,p).expr);
+                    let kernel = collision::kernel(name, &builder.code[..globals_end], &builder.code[setup_start..setup_end], &item, &limit, controls)?;
+                    collision_kernel = Some((name, kernel));
+                }
+                builder.code.push_str("        let ng_contact=ng_instance_fetch(ng_index_source);\n");
+                "ng_contact".to_owned()
+            } else { item };
             if reading {
                 builder.code.push_str(&format!("        {acc}={item};\n    }}\n"));
                 builder.symbols=original;
@@ -1467,7 +1493,7 @@ fn compile_plan(
             let item=if info.is_empty(){item.as_str()}else{"ng_letter"};
             builder.code.push_str(&format!("        {acc}=ng_draw({item},p,{acc},{material});\n    }}\n"));
             }
-            if !editable && target.is_none() && instance_kernel.is_none() && cache.is_none() {
+            if !has_collision && !editable && target.is_none() && instance_kernel.is_none() && cache.is_none() {
                 let globals = &builder.code[..globals_end];
                 let setup = &builder.code[setup_start..setup_end];
                 let draw = &builder.code[setup_end..];
@@ -1519,8 +1545,8 @@ fn compile_plan(
         } else if matches!(node.operation,NodeOp::InstanceLocal | NodeOp::InstanceContext | NodeOp::InstanceWave | NodeOp::InstanceRadial |
             NodeOp::InstanceSelector { .. } | NodeOp::CharacterContext | NodeOp::CharacterReplace { .. } |
             NodeOp::InstanceLinear | NodeOp::InstanceNoise | NodeOp::InstanceRandom | NodeOp::InstanceLayer { .. } |
-            NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceMorph) || dependent {
-            if uses_local && matches!(node.operation,NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceMorph) {
+            NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceMorph) || dependent {
+            if uses_local && matches!(node.operation,NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceMorph) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"local coordinates cannot drive the transform that defines them"));
             }
             if uses_local || matches!(node.operation,NodeOp::InstanceLocal) { local.insert(id.clone()); }
@@ -1873,6 +1899,7 @@ fn ng_meta_{id}(i:i32,row:i32)->vec2<f32>{{
         resources.insert(image.resource_path(), image.shared_png());
     }
     manifest.effects[0].resources = resources.keys().cloned().collect();
+    if let Some((_, kernel)) = collision_kernel { support.push_str(&kernel); }
     manifest.validate().map_err(|cause| Error::effect(ErrorCode::Manifest, "", cause))?;
     let emit_source = |kernel: &str, code: &str| format!("// Motion Studio .msgraph format 1; SDK 6 single-pass image target.\n{support}{kernel}\nfn graph_fx(p:vec2<f32>)->vec4<f32>{{\n{code}    return {output};\n}}\n");
     let variant = instance_kernel.and_then(|(range, kernel, fetch)| {
@@ -2959,7 +2986,7 @@ impl<'a> Builder<'a> {
                 let replace=optional("replace_color","false");
                 self.put(node,"instances",ValueType::Instances,format!("ng_effect({base},{w},{shift},{angle},{scale},ng_to_straight({tint}),{amount},{opacity},{replace})"),None,false);
             }
-            InstanceConnect => self.put(node,"instances",ValueType::Instances,input("instances").expr,None,false),
+            InstanceConnect | InstanceCollision => self.put(node,"instances",ValueType::Instances,input("instances").expr,None,false),
             InstanceRead | InstanceMorph | InstanceRender | InstanceFieldPreview => unreachable!(),
             PathRepeat => {
                 let p = input("position").expr;
