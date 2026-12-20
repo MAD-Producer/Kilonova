@@ -178,6 +178,39 @@ fn graph_for(operation: NodeOp) -> GraphDocument {
 }
 
 #[test]
+fn animation_controls_compile_with_implicit_and_connected_clocks() {
+    let mut graph = graph_for(NodeOp::Time);
+    graph.nodes.clear();
+    graph.connections.clear();
+    graph.public_parameters.clear();
+    graph.format_version = 2;
+    for (id, op) in [
+        ("clock", NodeOp::Time),
+        ("timer", NodeOp::TimeControl { mode: "ping_pong".into() }),
+        ("curve", NodeOp::EaseCurve),
+        ("motion", NodeOp::Dynamics { mode: "spring".into() }),
+        ("preview", NodeOp::InstanceFieldPreview),
+        ("output", NodeOp::ColorOutput),
+    ] {
+        let mut n = Node::new(id, op);
+        n.input_defaults = authoring_input_defaults(&n.operation);
+        graph.nodes.push(n);
+    }
+    graph.connections.extend([
+        Connection::new("timer", "progress", "curve", "progress"),
+        Connection::new("curve", "value", "motion", "progress"),
+        Connection::new("motion", "field", "preview", "field"),
+        Connection::new("preview", "color", "output", "color"),
+    ]);
+    let mut graph = GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
+    compile(&graph, &CompileOptions::default()).unwrap();
+    graph.connections.push(Connection::new("clock","value","timer","time"));
+    compile(&graph, &CompileOptions::default()).unwrap();
+    graph.nodes[3].operation = NodeOp::Dynamics { mode: "unknown".into() };
+    assert!(compile(&graph, &CompileOptions::default()).is_err());
+}
+
+#[test]
 fn field_preview_supports_mixed_sources_and_rejects_invalid_modes() {
     let mut graph = graph_for(NodeOp::Time);
     graph.nodes.clear();

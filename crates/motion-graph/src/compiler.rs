@@ -499,6 +499,21 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
                 ("progress", ValueType::Float),
             ],
         ),
+        NodeOp::TimeControl { mode } => {
+            if !matches!(mode.as_str(), "once" | "loop" | "ping_pong") {
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(&node.id),None,"unknown animation mode"));
+            }
+            (vec![("time", ValueType::Float), ("start", ValueType::Float), ("duration", ValueType::Float), ("index", ValueType::Float), ("delay", ValueType::Float), ("speed", ValueType::Float), ("reverse", ValueType::Bool)], vec![("progress", ValueType::Float), ("seconds", ValueType::Float)])
+        }
+        NodeOp::EaseCurve => {
+            (vec![("progress", ValueType::Float), ("control_a", ValueType::Vec2), ("control_b", ValueType::Vec2)], vec![("value", ValueType::Float), ("field", ValueType::Field)])
+        }
+        NodeOp::Dynamics { mode } => {
+            if !matches!(mode.as_str(), "spring" | "inertia" | "damping" | "bounce") {
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(&node.id),None,"unknown animation mode"));
+            }
+            (vec![("progress", ValueType::Float), ("strength", ValueType::Float), ("decay", ValueType::Float), ("frequency", ValueType::Float)], vec![("value", ValueType::Float), ("field", ValueType::Field)])
+        }
         NodeOp::Stagger => (
             vec![
                 ("time", ValueType::Float),
@@ -1068,7 +1083,7 @@ fn validate_root(
             if let Some(source) = incoming.get(&PortRef::new(&id, port)) {
                 pending.push(source.node.clone());
             } else if !nodes[&id].input_defaults.contains_key(port)
-                && !matches!((&nodes[&id].operation, port.as_str()), (NodeOp::Timeline { .. }, "time"))
+                && !matches!((&nodes[&id].operation, port.as_str()), (NodeOp::Timeline { .. } | NodeOp::TimeControl { .. }, "time"))
             {
                 return Err(Error::invalid(
                     ErrorCode::MissingInput,
@@ -1457,6 +1472,54 @@ fn ng_polar_repeat(p:vec2<f32>,center:vec2<f32>,segments_input:f32,rotation:f32)
     }
     if used(|op| matches!(op,NodeOp::Random | NodeOp::InstanceContext | NodeOp::InstanceRandom)) {
         support.push_str(r#"fn ng_random(index:f32,seed:f32,lane:u32)->f32{var state=(lane*0xd1b54a35u)^bitcast<u32>(i32(floor(clamp(index,-16777216.0,16777216.0))))^(bitcast<u32>(i32(floor(clamp(seed,-65535.0,65535.0))))*0x9e3779b9u);state=state^(state>>16u);state=state*0x7feb352du;state=state^(state>>15u);state=state*0x846ca68bu;state=state^(state>>16u);return f32(state>>8u)*(1.0/16777216.0);}
+"#);
+    }
+    if used(|op| matches!(op,NodeOp::EaseCurve)) {
+        support.push_str(r#"
+fn ng_cubic(t:f32,a:f32,b:f32)->f32{
+    let u=1.0-t;
+    return t*(3.0*u*(u*a+t*b)+t*t);
+}
+fn ng_ease(x:f32,a:vec2<f32>,b:vec2<f32>)->f32{
+    if x<=0.0 {return 0.0;}
+    if x>=1.0 {return 1.0;}
+    let ax=clamp(a.x,0.0,1.0);
+    let bx=clamp(b.x,0.0,1.0);
+    if ax==a.y && bx==b.y {return x;}
+    var lo=0.0;
+    var hi=1.0;
+    for(var i=0;i<16;i=i+1){
+        let t=(lo+hi)*0.5;
+        if ng_cubic(t,ax,bx)<x {lo=t;} else {hi=t;}
+    }
+    return ng_cubic((lo+hi)*0.5,a.y,b.y);
+}
+"#);
+    }
+    if used(|op| matches!(op,NodeOp::Dynamics { .. })) {
+        support.push_str(r#"
+fn ng_dynamics(progress:f32,strength:f32,decay:f32,frequency:f32,mode:u32)->f32{
+    let t=clamp(progress,0.0,1.0);
+    if t<=0.0 || t>=1.0 || strength==0.0 {return t;}
+    let f=clamp(frequency,0.01,64.0);
+    let d=clamp(decay,0.0,80.0);
+    let envelope=exp(-d*t)*(1.0-smoothstep(0.7,1.0,t));
+    var value=t;
+    if mode==0u {
+        let w=6.28318530718*f;
+        value=1.0-envelope*(cos(w*t)+d*sin(w*t)/w);
+    } else if mode==1u {
+        value=1.0-(1.0-t)*(1.0-t)*exp(-d*t)*(1.0-f*t);
+    } else if mode==2u {
+        let rate=d+f;
+        value=1.0-(1.0+rate*t)*exp(-rate*t)*(1.0-t*t*t);
+    } else {
+        let contact=1.0/(1.0+f);
+        let phase=fract((t-contact)*f/(1.0-contact));
+        value=select(1.0-4.0*phase*(1.0-phase)*envelope,t*t/(contact*contact),t<contact);
+    }
+    return mix(t,value,strength);
+}
 "#);
     }
     if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Oscillator { .. })) {
@@ -2435,6 +2498,34 @@ impl<'a> Builder<'a> {
                         image: None,
                     });
                 }
+            }
+            TimeControl { mode } => {
+                let time=if self.incoming.contains_key(&PortRef::new(&node.id,"time")) || node.input_defaults.contains_key("time") {
+                    input("time").expr
+                } else { "fx.clock.x".into() };
+                let [start,duration,index,delay,speed,reverse]=["start","duration","index","delay","speed","reverse"].map(|p|input(p).expr);
+                let span=format!("max({duration},1.0e-6)");
+                let raw=format!("(max(0.0,{time}-({start})-({index})*({delay}))*max(0.0,{speed})/{span})");
+                let phase=match mode.as_str() {
+                    "loop"=>format!("fract({raw})"),
+                    "ping_pong"=>format!("(1.0-abs(2.0*fract(0.5*{raw})-1.0))"),
+                    _=>format!("min(1.0,{raw})")
+                };
+                self.put(node,"progress",ValueType::Float,format!("select({phase},1.0-{phase},{reverse})"),None,false);
+                let progress=&self.symbols[&PortRef::new(&node.id,"progress")].expr;
+                self.put(node,"seconds",ValueType::Float,format!("{progress}*{span}"),None,false);
+            }
+            EaseCurve | Dynamics { .. } => {
+                let p=input("progress").expr;
+                let expr=if let Dynamics {mode}=&node.operation {
+                    let kind=match mode.as_str() {"spring"=>0,"inertia"=>1,"damping"=>2,"bounce"=>3,_=>unreachable!()};
+                    format!("ng_dynamics({p},{},{},{},{kind}u)",input("strength").expr,input("decay").expr,input("frequency").expr)
+                } else {
+                    format!("ng_ease({p},{},{})",input("control_a").expr,input("control_b").expr)
+                };
+                self.put(node,"value",ValueType::Float,expr,None,false);
+                let value=self.symbols[&PortRef::new(&node.id,"value")].expr.clone();
+                self.put(node,"field",ValueType::Field,value,None,false);
             }
             Stagger => self.put(
                 node,

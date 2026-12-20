@@ -256,6 +256,25 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("index", InputValue::Float(0.));
             add("count", InputValue::Float(1.));
         }
+        NodeOp::TimeControl { .. } => {
+            add("start", InputValue::Float(0.));
+            add("duration", InputValue::Float(1.));
+            add("index", InputValue::Float(0.));
+            add("delay", InputValue::Float(0.04));
+            add("speed", InputValue::Float(1.));
+            add("reverse", InputValue::Bool(false));
+        }
+        NodeOp::EaseCurve => {
+            add("progress", InputValue::Float(0.));
+            add("control_a", InputValue::Vec2([0.42,0.]));
+            add("control_b", InputValue::Vec2([0.58,1.]));
+        }
+        NodeOp::Dynamics { .. } => {
+            add("progress", InputValue::Float(0.));
+            add("strength", InputValue::Float(1.));
+            add("decay", InputValue::Float(5.));
+            add("frequency", InputValue::Float(2.));
+        }
         NodeOp::Stagger => {
             add("time", InputValue::Float(0.));
             add("index", InputValue::Float(0.));
