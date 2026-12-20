@@ -1292,8 +1292,11 @@ fn compile_plan(
             let shape = if native_text {source.to_owned()} else {builder.incoming[&PortRef::new(source,"shape")].node.clone()};
             let mut info=String::new();
             let mut alphabet_len=1;
+            let mut limit=format!("{base}.count");
             if let NodeOp::InstanceText {image,text,alphabet,unit,..}=&nodes[shape.as_str()].operation {
-                let count=crate::text::instance_count(text,unit,alphabet).unwrap().max(1);
+                let count=crate::text::instance_count(text,unit,alphabet).unwrap();
+                if count==0 {limit="0.0".into();}
+                let count=count.max(1);
                 alphabet_len=alphabet.chars().count();
                 let size=builder.input(&shape,"size").expr;
                 let leading=builder.input(&shape,"leading").expr;
@@ -1320,7 +1323,7 @@ fn compile_plan(
             let chain = crate::compiler_order::emission_order(document, id);
             let acc = format!("ng_acc{}", builder.values);
             let fallback=if info.is_empty() {"        let ng_info=vec4<f32>(0.0);\n"} else {""};
-            builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_cursor=0u;ng_cursor<256u;ng_cursor=ng_cursor+1u){{\n        let ng_i=ng_cursor;\n        if f32(ng_i)>={base}.count {{break;}}\n{info}{fallback}        let ng_alphabet={alphabet_len}.0;\n        let ng_current={current};\n"));
+            builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_cursor=0u;ng_cursor<256u;ng_cursor=ng_cursor+1u){{\n        let ng_i=ng_cursor;\n        if f32(ng_i)>={limit} {{break;}}\n{info}{fallback}        let ng_alphabet={alphabet_len}.0;\n        let ng_current={current};\n"));
             let outer = std::mem::take(&mut builder.cache);
             let original = builder.symbols.clone();
             builder.symbols.get_mut(&PortRef::new(source,"instances")).unwrap().expr = "ng_current".into();
