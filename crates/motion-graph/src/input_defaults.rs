@@ -156,6 +156,21 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("rotation", InputValue::Float(0.));
         }
         NodeOp::Tile => add("grid_count", InputValue::Vec2([4.; 2])),
+        NodeOp::InstanceSurface => {
+            add("half_size", InputValue::Vec2([120.,90.]));
+        }
+        NodeOp::InstanceImage => {
+            add("half_size", InputValue::Vec2([160.,90.]));
+        }
+        NodeOp::InstancePath => {
+            add("start", InputValue::Vec2([0.08,0.65]));
+            add("control_a", InputValue::Vec2([0.33,-0.45]));
+            add("control_b", InputValue::Vec2([0.67,1.45]));
+            add("end", InputValue::Vec2([0.92,0.35]));
+            add("copies", InputValue::Float(12.));
+            add("offset", InputValue::Float(0.));
+            add("align", InputValue::Bool(true));
+        }
         NodeOp::InstanceShape => {
             add("half_size", InputValue::Vec2([65.,40.]));
             add("radius", InputValue::Float(22.));

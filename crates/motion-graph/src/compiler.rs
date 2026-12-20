@@ -414,6 +414,10 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
                 ("count", ValueType::Float),
             ],
         ),
+        NodeOp::InstanceLocal => (vec![], vec![("position", ValueType::Vec2), ("uv", ValueType::Vec2)]),
+        NodeOp::InstanceSurface => (vec![("color", ValueType::Color), ("half_size", ValueType::Vec2)], vec![("shape", ValueType::Shape)]),
+        NodeOp::InstanceImage => (vec![("image", ValueType::Image), ("half_size", ValueType::Vec2)], vec![("shape", ValueType::Shape)]),
+        NodeOp::InstancePath => (vec![("shape", ValueType::Shape), ("start", ValueType::Vec2), ("control_a", ValueType::Vec2), ("control_b", ValueType::Vec2), ("end", ValueType::Vec2), ("copies", ValueType::Float), ("offset", ValueType::Float), ("align", ValueType::Bool)], vec![("instances", ValueType::Instances)]),
         NodeOp::InstanceShape => (vec![("half_size", ValueType::Vec2), ("radius", ValueType::Float), ("color", ValueType::Color)], vec![("shape", ValueType::Shape)]),
         NodeOp::InstanceGrid => (vec![("shape", ValueType::Shape), ("grid", ValueType::Vec2), ("spacing", ValueType::Vec2), ("center", ValueType::Vec2)], vec![("instances", ValueType::Instances)]),
         NodeOp::InstanceRing => (vec![("shape", ValueType::Shape), ("copies", ValueType::Float), ("radius", ValueType::Float), ("center", ValueType::Vec2), ("angle", ValueType::Float)], vec![("instances", ValueType::Instances)]),
@@ -1164,38 +1168,69 @@ fn compile_plan(
     let emission = crate::compiler_order::emission_order(document,
         target.map_or(plan.output_node.as_str(), |target| target.node.as_str()));
     let mut scoped = BTreeSet::new();
+    let mut local = BTreeSet::new();
     let mut expanded = 0;
     for id in &emission {
         let node = nodes[id.as_str()];
         let dependent = !scoped.is_empty() && document.connections.iter().any(|e| e.to.node == *id && scoped.contains(&e.from.node));
-        if matches!(node.operation, NodeOp::InstanceRender) {
+        let uses_local = !local.is_empty() && document.connections.iter().any(|e| e.to.node == *id && local.contains(&e.from.node));
+        if matches!(node.operation, NodeOp::InstanceSurface) {
+            if document.connections.iter().any(|e| e.to.node == *id && e.to.port != "color" && scoped.contains(&e.from.node)) {
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"surface size must be independent of instance coordinates"));
+            }
+            builder.emit(node)?;
+        } else if matches!(node.operation, NodeOp::InstanceRender) {
             let mut source = id.as_str();
             loop {
                 source = &builder.incoming[&PortRef::new(source, "instances")].node;
                 if !matches!(nodes[source].operation, NodeOp::InstanceTransform) { break; }
             }
             let base = builder.symbols[&PortRef::new(source, "instances")].expr.clone();
+            let shape = builder.incoming[&PortRef::new(source,"shape")].node.clone();
+            let current = if matches!(nodes[source].operation,NodeOp::InstancePath) {
+                let args=["start","control_a","control_b","end","offset","align"].map(|port|builder.input(source,port).expr);
+                format!("ng_path_at({base},f32(ng_i),{})",args.join(","))
+            } else { format!("ng_at({base},f32(ng_i))") };
             let chain = crate::compiler_order::emission_order(document, id);
             let acc = format!("ng_acc{}", builder.values);
-            builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_i=0u;ng_i<256u;ng_i=ng_i+1u){{\n        if f32(ng_i)>={base}.count {{break;}}\n        let ng_current=ng_at({base},f32(ng_i));\n"));
+            builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_i=0u;ng_i<256u;ng_i=ng_i+1u){{\n        if f32(ng_i)>={base}.count {{break;}}\n        let ng_current={current};\n"));
             let outer = std::mem::take(&mut builder.cache);
             let original = builder.symbols.clone();
             builder.symbols.get_mut(&PortRef::new(source,"instances")).unwrap().expr = "ng_current".into();
-            for name in chain.iter().filter(|name| scoped.contains(*name)) {
-                expanded += 1;
-                if expanded > HARD_MAX_NODES {
-                    return Err(Error::invalid(ErrorCode::Budget,Some(id),None,"instance branches exceed the compiled node budget"));
-                }
+            expanded += chain.iter().filter(|name| scoped.contains(*name)).count();
+            if expanded > HARD_MAX_NODES {
+                return Err(Error::invalid(ErrorCode::Budget,Some(id),None,"instance branches exceed the compiled node budget"));
+            }
+            for name in chain.iter().filter(|name| scoped.contains(*name) && !local.contains(*name)) {
                 builder.emit(nodes[name.as_str()])?;
             }
             let item = builder.input(id, "instances").expr;
-            builder.code.push_str(&format!("        {acc}=ng_draw({item},p,{acc});\n    }}\n"));
+            let material = match nodes[shape.as_str()].operation {
+                NodeOp::InstanceSurface | NodeOp::InstanceImage => {
+                    builder.code.push_str(&format!("        let ng_local=ng_local_point({item},p);\n        let ng_uv=ng_local/(2.0*max(abs({item}.shape.extent),vec2<f32>(0.00001)))+vec2<f32>(0.5);\n"));
+                    for name in chain.iter().filter(|name| local.contains(*name)) {
+                        builder.emit(nodes[name.as_str()])?;
+                    }
+                    let pixel = if matches!(nodes[shape.as_str()].operation,NodeOp::InstanceImage) {
+                        let image = builder.input(&shape,"image").image.unwrap();
+                        builder.samples += if matches!(image, ImageHandle::Resource { .. }) {4} else {1};
+                        image.sample("clamp(ng_uv,vec2<f32>(0.0),vec2<f32>(1.0))",SampleCoordinates::Uv)
+                    } else { builder.input(&shape,"color").expr };
+                    format!("ng_to_straight({pixel})")
+                }
+                _ => "vec4<f32>(1.0)".into(),
+            };
+            builder.code.push_str(&format!("        {acc}=ng_draw({item},p,{acc},{material});\n    }}\n"));
             builder.symbols = original;
             builder.cache = outer;
             let result = if document.alpha_mode == AlphaMode::Premultiplied { acc } else { format!("vec4<f32>({acc}.rgb/max({acc}.a,1.0e-8),{acc}.a)") };
             builder.put(node,"color",ValueType::Color,result,None,false);
-        } else if matches!(node.operation,NodeOp::InstanceContext | NodeOp::InstanceWave | NodeOp::InstanceRadial | NodeOp::InstanceTransform) || dependent {
-            if matches!(node.operation,NodeOp::InstanceGrid | NodeOp::InstanceRing | NodeOp::ColorOutput) || target.is_some_and(|t| t.node == *id) {
+        } else if matches!(node.operation,NodeOp::InstanceLocal | NodeOp::InstanceContext | NodeOp::InstanceWave | NodeOp::InstanceRadial | NodeOp::InstanceTransform) || dependent {
+            if uses_local && matches!(node.operation,NodeOp::InstanceTransform) {
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"local coordinates cannot drive the transform that defines them"));
+            }
+            if uses_local || matches!(node.operation,NodeOp::InstanceLocal) { local.insert(id.clone()); }
+            if matches!(node.operation,NodeOp::InstanceGrid | NodeOp::InstancePath | NodeOp::InstanceRing | NodeOp::ColorOutput) || target.is_some_and(|t| t.node == *id) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"instance context requires an effector followed by an instance renderer"));
             }
             scoped.insert(id.clone());
@@ -1254,20 +1289,37 @@ fn ng_effect(base:ng_instance,w:f32,shift:vec2<f32>,angle:f32,scale:vec2<f32>,ti
     item.shape.color=mix(base.shape.color,tint,clamp(w*amount,0.0,1.0));
     return item;
 }
-fn ng_draw(item:ng_instance,p:vec2<f32>,dst:vec4<f32>)->vec4<f32>{
+fn ng_local_point(item:ng_instance,p:vec2<f32>)->vec2<f32>{
+    let v=p-item.center;
+    let c=cos(item.angle);
+    let s=sin(item.angle);
+    return vec2<f32>(c*v.x+s*v.y,c*v.y-s*v.x)*sign(item.scale)/max(abs(item.scale),vec2<f32>(0.00001));
+}
+fn ng_draw(item:ng_instance,p:vec2<f32>,dst:vec4<f32>,material:vec4<f32>)->vec4<f32>{
     let size=abs(item.scale);
     if min(size.x,size.y)<0.00001 {return dst;}
     let v=p-item.center;
     let extent=abs(item.shape.extent);
     let bounds=extent*size;
     if dot(v,v)>dot(bounds,bounds)+2.0*length(bounds)+1.0 {return dst;}
-    let c=cos(item.angle);
-    let s=sin(item.angle);
-    let q=vec2<f32>(c*v.x+s*v.y,c*v.y-s*v.x)/size;
+    let q=ng_local_point(item,p);
     let d=ng_rounded_rect(q,extent,item.shape.radius)*min(size.x,size.y);
-    let col=item.shape.color;
+    let col=item.shape.color*material;
     let a=clamp(col.a,0.0,1.0)*(1.0-smoothstep(-0.65,0.65,d));
     return vec4<f32>(col.rgb*a,a)+dst*(1.0-a);
+}
+"#);
+    }
+    if used(|op| matches!(op,NodeOp::InstancePath)) {
+        support.push_str(r#"
+fn ng_path_at(base:ng_instance,idx:f32,a:vec2<f32>,b:vec2<f32>,c:vec2<f32>,d:vec2<f32>,offset:f32,follow:bool)->ng_instance{
+    var item=base;
+    let t=fract(idx/base.count+offset);
+    let u=1.0-t;
+    item.center=(a*u*u*u+3.0*b*t*u*u+3.0*c*t*t*u+d*t*t*t)*fx.size.xy;
+    let tangent=((b-a)*u*u+2.0*(c-b)*u*t+(d-c)*t*t)*fx.size.xy;
+    if follow && dot(tangent,tangent)>1.0e-10 {item.angle=atan2(tangent.y,tangent.x);}
+    return item;
 }
 "#);
     }
@@ -2160,6 +2212,12 @@ impl<'a> Builder<'a> {
                 }
             }
             InstanceShape => self.put(node,"shape",ValueType::Shape,format!("ng_shape({},{},ng_to_straight({}))",input("half_size").expr,input("radius").expr,input("color").expr),None,false),
+            InstanceLocal => {
+                self.put(node,"position",ValueType::Vec2,"ng_local".into(),None,false);
+                self.put(node,"uv",ValueType::Vec2,"ng_uv".into(),None,false);
+            }
+            InstanceImage | InstanceSurface => self.put(node,"shape",ValueType::Shape,format!("ng_shape({},0.0,vec4<f32>(1.0))",input("half_size").expr),None,false),
+            InstancePath => self.put(node,"instances",ValueType::Instances,format!("ng_instance({},vec2<f32>(0.0),vec2<f32>(0.0),0.0,clamp(round({}),1.0,256.0),0.0,vec2<f32>(1.0))",input("shape").expr,input("copies").expr),None,false),
             InstanceGrid | InstanceRing => {
                 let shape=input("shape").expr;
                 let center=input("center").expr;

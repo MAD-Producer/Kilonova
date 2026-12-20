@@ -178,6 +178,43 @@ fn graph_for(operation: NodeOp) -> GraphDocument {
 }
 
 #[test]
+fn local_surface_and_image_render_on_paths() {
+    let mut graph = graph_for(NodeOp::Time);
+    graph.format_version = 2;
+    graph.nodes.clear();
+    graph.public_parameters.clear();
+    graph.connections.clear();
+    for (id, op) in [
+        ("source", NodeOp::Image { source: ImageSource::Input }),
+        ("local", NodeOp::InstanceLocal),
+        ("sample", NodeOp::SampleImage { coordinates: SampleCoordinates::Uv }),
+        ("shape", NodeOp::InstanceSurface),
+        ("path", NodeOp::InstancePath),
+        ("render", NodeOp::InstanceRender),
+        ("out", NodeOp::ColorOutput),
+    ] {
+        let mut node = Node::new(id, op);
+        node.input_defaults = authoring_input_defaults(&node.operation);
+        graph.nodes.push(node);
+    }
+    graph.connections.extend([
+        Connection::new("shape", "shape", "path", "shape"),
+        Connection::new("path", "instances", "render", "instances"),
+        Connection::new("render", "color", "out", "color"),
+        Connection::new("source", "image", "sample", "image"),
+        Connection::new("local", "uv", "sample", "coordinate"),
+        Connection::new("sample", "color", "shape", "color"),
+    ]);
+    let mut graph = GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
+    compile(&graph, &CompileOptions::default()).unwrap();
+    graph.connections.truncate(3);
+    graph.connections.push(Connection::new("source", "image", "shape", "image"));
+    graph.nodes[3].operation = NodeOp::InstanceImage;
+    graph.nodes.retain(|n| n.id != "sample" && n.id != "local");
+    compile(&graph, &CompileOptions::default()).unwrap();
+}
+
+#[test]
 fn instance_fields_compile_in_the_renderers_scope() {
     for distribution in [NodeOp::InstanceGrid, NodeOp::InstanceRing] {
         let mut graph = graph_for(NodeOp::Time);
