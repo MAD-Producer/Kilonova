@@ -354,6 +354,31 @@ fn read_and_connect_the_same_morphed_instances(){
     let program=motion_effects::shader::compile(&applied.source,"graph_fx").unwrap().instance_program().unwrap();
     assert!(program.contains("workgroupBarrier()"));
     assert_eq!(applied.source.matches("fn ng_contact_base(").count(),1);
+    let mut replay = Node::new("memory", NodeOp::InstanceHistory { mode:"inertia".into() });
+    replay.input_defaults=authoring_input_defaults(&replay.operation);
+    graph.nodes.push(replay);
+    graph.connections.last_mut().unwrap().from.node="memory".into();
+    graph.connections.push(Connection::new("morph","instances","memory","instances"));
+    for mode in ["spring","inertia","trail","invalid"] {
+        graph.nodes.last_mut().unwrap().operation=NodeOp::InstanceHistory {mode:mode.into()};
+        let result=compile(&graph,&CompileOptions::default());
+        if matches!(mode,"trail"|"invalid") {
+            assert!(result.is_err());
+        } else {
+            let applied=result.unwrap();
+            let shader=motion_effects::shader::compile(&applied.source,"graph_fx").unwrap();
+            assert!(shader.instance_program().is_some());
+        }
+    }
+    graph.nodes.last_mut().unwrap().operation=NodeOp::InstanceHistory {mode:"trail".into()};
+    graph.nodes.retain(|n|n.id!="contact");
+    graph.connections.retain(|c|c.to.node!="contact");
+    for edge in &mut graph.connections {
+        if edge.from.node=="contact" {edge.from.node="memory".into();}
+    }
+    let replay=compile(&graph,&CompileOptions::default()).unwrap();
+    let shader=motion_effects::shader::compile(&replay.source,"graph_fx").unwrap();
+    assert!(shader.instance_program().unwrap().contains("array<ng_instance,2048>"));
     graph.connections.push(Connection::new("ctx","random","read","index"));
     assert!(compile(&graph,&CompileOptions::default()).is_err());
 }

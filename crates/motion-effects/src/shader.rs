@@ -18,7 +18,8 @@ mod legacy_select;
 pub const UNIFORM_BYTES: usize = 7 * 16 + 32 * 16;
 pub const INSTANCE_NEIGHBOR: &str = "fn ng_neighbor(i:u32)->vec2<f32>{return ng_contact_base(i).center;}";
 pub const INSTANCE_FETCH: &str = "fn ng_instance_fetch(i:u32)->ng_instance{return ng_instance_eval(i);}";
-pub const INSTANCE_TABLE_BYTES: u64 = 96 * 256;
+pub const INSTANCE_AGE: &str = "fn ng_history_age(slot:u32)->u32{return slot/256u;}";
+pub const INSTANCE_TABLE_BYTES: u64 = 96 * 256 * 8;
 pub const INSTANCE_WORKGROUPS: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,14 +78,17 @@ fn ng_neighbor(i:u32)->vec2<f32>{return ng_centers[i];}
     workgroupBarrier();
 "#)
         } else { (self.wgsl.clone(), "") };
+        let (capacity, write) = if text.contains(INSTANCE_AGE) {
+            (2048, "for(var age=0u;age<8u;age=age+1u){let slot=id.x+age*256u;ng_output_table[slot]=ng_instance_eval(slot);}")
+        } else { (256, "ng_output_table[id.x]=ng_instance_eval(id.x);") };
         let program = text.replacen(INSTANCE_FETCH, &format!(r#"
-@group(3) @binding(0) var<storage,read> ng_table:array<ng_instance,256>;
-@group(3) @binding(1) var<storage,read_write> ng_output_table:array<ng_instance,256>;
+@group(3) @binding(0) var<storage,read> ng_table:array<ng_instance,{capacity}>;
+@group(3) @binding(1) var<storage,read_write> ng_output_table:array<ng_instance,{capacity}>;
 fn ng_instance_fetch(i:u32)->ng_instance {{return ng_table[i];}}
 @compute @workgroup_size(64)
 fn ng_prepare(@builtin(global_invocation_id) id:vec3<u32>) {{
     {preload}
-    ng_output_table[id.x]=ng_instance_eval(id.x);
+    {write}
 }}
 "#), 1);
         let module = naga::front::wgsl::parse_str(&program).ok()?;

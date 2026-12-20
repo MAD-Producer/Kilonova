@@ -496,6 +496,12 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
         NodeOp::InstanceRead => (vec![("instances",ValueType::Instances),("index",ValueType::Float)],
             vec![("position",ValueType::Vec2),("rotation",ValueType::Float),("scale",ValueType::Vec2),("color",ValueType::Color),("count",ValueType::Float)]),
         NodeOp::InstanceMorph => (vec![("instances",ValueType::Instances),("target",ValueType::Instances),("progress",ValueType::Float)],vec![("instances",ValueType::Instances)]),
+        NodeOp::InstanceHistory { mode } => {
+            if !matches!(mode.as_str(),"trail" | "inertia" | "spring") {
+                return Err(Error::invalid(ErrorCode::InvalidValue, Some(&node.id), None, "unknown instance history mode"));
+            }
+            (vec![("instances",ValueType::Instances),("samples",ValueType::Float),("interval",ValueType::Float),("decay",ValueType::Float),("strength",ValueType::Float)],vec![("instances",ValueType::Instances)])
+        }
         NodeOp::InstanceCollision => (vec![("instances",ValueType::Instances),("radius",ValueType::Float),("strength",ValueType::Float),("range",ValueType::Float),("force",ValueType::Float)],vec![("instances",ValueType::Instances)]),
         NodeOp::InstanceConnect => (vec![("instances",ValueType::Instances),("width",ValueType::Float),("limit",ValueType::Float),("closed",ValueType::Bool),("color",ValueType::Color)],vec![("instances",ValueType::Instances)]),
         NodeOp::InstanceRender => (vec![("instances", ValueType::Instances)], vec![("color", ValueType::Color)]),
@@ -1288,11 +1294,13 @@ fn compile_plan(
     let mut scoped_paths = BTreeSet::new();
     let mut dense_paths = BTreeSet::new();
     let mut instance_kernel = None;
-    let mut collision_kernel = None;
-    let has_collision = emission.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::InstanceCollision));
+    let mut dynamics_kernel = None;
+    let mut global_blocks = Vec::new();
+    let has_dynamics = emission.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::InstanceCollision | NodeOp::InstanceHistory { .. }));
     let mut expanded = 0;
     for id in &emission {
         let node = nodes[id.as_str()];
+        let block_start = builder.code.len();
         let mut dependent = !scoped.is_empty() && document.connections.iter().any(|e| e.to.node == *id && scoped.contains(&e.from.node));
         if matches!(node.operation,NodeOp::PathSample | NodeOp::PathDeform { .. } | NodeOp::InstanceAlongPath) {
             let path=&builder.incoming[&PortRef::new(id,"path")].node;
@@ -1351,12 +1359,20 @@ fn compile_plan(
             let mut source=id.as_str();
             let mut links=None;
             let mut collision = None;
+            let mut history = None;
             let mut transformed = false;
             loop {
                 source=&nodes[builder.incoming[&PortRef::new(source,"instances")].node.as_str()].id;
                 match nodes[source].operation {
                     NodeOp::InstanceTransform | NodeOp::InstanceMorph=>transformed=true,
-                    NodeOp::InstanceCollision if collision.is_none() && !transformed => collision=Some(source),
+                    NodeOp::InstanceHistory { ref mode } if history.is_none() && !transformed => {
+                        if mode == "trail" && collision.is_some() {
+                            return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"拖尾和碰撞不能串联，惯性或弹性跟随可接入碰撞"));
+                        }
+                        history = Some((source, mode.as_str()));
+                    }
+                    NodeOp::InstanceHistory { .. } => return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"请在实例变换与重映射后接入一次实例历史")),
+                    NodeOp::InstanceCollision if collision.is_none() && history.is_none() && !transformed => collision=Some(source),
                     NodeOp::InstanceCollision => return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"请在所有实例变换和重映射后接入一次实例碰撞")),
                     NodeOp::InstanceConnect if links.is_none()=>links=Some(source),
                     NodeOp::InstanceConnect=>return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"use one connection node per instance chain")),
@@ -1365,6 +1381,7 @@ fn compile_plan(
             }
             let (shape,info,alphabet_len,limit,current)=builder.placement(&nodes,source);
             let globals_end = builder.code.len();
+            let trail = matches!(history,Some((_, "trail"))) && !reading;
             let chain=crate::compiler_order::instance_order(document,id);
             let acc=format!("ng_acc{}",builder.values);
             let fallback=if info.is_empty() {"        let ng_info=vec4<f32>(0.0);\n"} else {""};
@@ -1375,7 +1392,11 @@ fn compile_plan(
                 if links.is_some(){
                     builder.code.push_str(&format!("    var {acc}_lines=vec4<f32>(0.0);\n    var {acc}_first=vec2<f32>(0.0);\n    var {acc}_prev=vec2<f32>(0.0);\n"));
                 }
-                builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_cursor=0u;ng_cursor<256u;ng_cursor=ng_cursor+1u){{\n        if f32(ng_cursor)>={limit} {{break;}}\n        let ng_index_source=ng_cursor;\n"));
+                builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n"));
+                if trail {
+                    builder.code.push_str("    for(var ng_echo=0u;ng_echo<8u;ng_echo=ng_echo+1u){\n        let ng_age=7u-ng_echo;\n");
+                }
+                builder.code.push_str(&format!("    for(var ng_cursor=0u;ng_cursor<256u;ng_cursor=ng_cursor+1u){{\n        if f32(ng_cursor)>={limit} {{break;}}\n        let ng_index_source=ng_cursor;\n"));
             }
             let setup_start = builder.code.len();
             let mut goals=BTreeMap::new();
@@ -1406,20 +1427,29 @@ fn compile_plan(
             }
             let item = builder.input(id, "instances").expr;
             let setup_end = builder.code.len();
-            let item = if let Some(name) = collision {
-                if let Some((previous, _)) = &collision_kernel {
-                    if *previous != name {
-                        return Err(Error::invalid(ErrorCode::InvalidValue,Some(name),None,"当前每张图支持一组碰撞实例，可共享给读取、连线和渲染"));
+            let item = if let Some(name) = collision.or(history.map(|h|h.0)) {
+                let key = (collision, history);
+                if let Some((previous, _)) = &dynamics_kernel {
+                    if *previous != key {
+                        return Err(Error::invalid(ErrorCode::InvalidValue,Some(name),None,"每张图支持一组历史与碰撞实例，请共享给读取、连线和渲染"));
                     }
                 } else {
-                    if document.connections.iter().any(|e| e.to.node == name && e.to.port != "instances" && scoped.contains(&e.from.node)) {
-                        return Err(Error::invalid(ErrorCode::TypeMismatch,Some(name),None,"碰撞参数须由所有实例共享"));
+                    for control in [collision,history.map(|h|h.0)].into_iter().flatten() {
+                        if document.connections.iter().any(|e| e.to.node == control && e.to.port != "instances" && scoped.contains(&e.from.node)) {
+                            return Err(Error::invalid(ErrorCode::TypeMismatch,Some(control),None,"历史与碰撞参数须由所有实例共享"));
+                        }
                     }
-                    let controls = ["radius","strength","range","force"].map(|p|builder.input(name,p).expr);
-                    let kernel = collision::kernel(name, &builder.code[..globals_end], &builder.code[setup_start..setup_end], &item, &limit, controls)?;
-                    collision_kernel = Some((name, kernel));
+                    let controls = collision.map(|n| ["radius","strength","range","force"].map(|p|builder.input(n,p).expr));
+                    let replay = history.map(|(n,mode)| (mode, ["samples","interval","decay","strength"].map(|p|builder.input(n,p).expr)));
+                    let globals: Vec<&str> = global_blocks.iter().map(|range: &std::ops::Range<usize>| &builder.code[range.clone()]).collect();
+                    let kernel = collision::kernel(name, &globals, &builder.code[setup_start..setup_end], &item, &limit, controls, replay)?;
+                    dynamics_kernel = Some((key, kernel));
                 }
-                builder.code.push_str("        let ng_contact=ng_instance_fetch(ng_index_source);\n");
+                if trail {
+                    builder.code.push_str("        let ng_contact=ng_instance_fetch(ng_index_source+256u*ng_age);\n        if ng_age>0u && ng_contact.opacity<=0.0 {continue;}\n");
+                } else {
+                    builder.code.push_str("        let ng_contact=ng_instance_fetch(ng_index_source);\n");
+                }
                 "ng_contact".to_owned()
             } else { item };
             if reading {
@@ -1436,6 +1466,7 @@ fn compile_plan(
                 continue;
             }
             if let Some(link)=links {
+                if trail { builder.code.push_str("        if ng_age==0u {\n"); }
                 let [width,limit_distance,closed,color]=["width","limit","closed","color"].map(|p|builder.input(link,p).expr);
                 builder.code.push_str(&format!(r#"
         let link_center={item}.center;
@@ -1448,6 +1479,7 @@ fn compile_plan(
         }}
         {acc}_prev=link_center;
 "#));
+                if trail { builder.code.push_str("        }\n"); }
             }
             if matches!(nodes[shape.as_str()].operation, NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform | NodeOp::PathShape { .. } | NodeOp::ShapeList { .. } | NodeOp::PathDeform { .. }) {
                 builder.code.push_str(&format!("        let child_p=ng_local_point({item},p);\n        let child_s=min(abs({item}.scale.x),abs({item}.scale.y));\n        if child_s<0.00001 {{continue;}}\n        let child_tint={item}.shape.color;\n"));
@@ -1493,7 +1525,8 @@ fn compile_plan(
             let item=if info.is_empty(){item.as_str()}else{"ng_letter"};
             builder.code.push_str(&format!("        {acc}=ng_draw({item},p,{acc},{material});\n    }}\n"));
             }
-            if !has_collision && !editable && target.is_none() && instance_kernel.is_none() && cache.is_none() {
+            if trail { builder.code.push_str("    }\n"); }
+            if !has_dynamics && !editable && target.is_none() && instance_kernel.is_none() && cache.is_none() {
                 let globals = &builder.code[..globals_end];
                 let setup = &builder.code[setup_start..setup_end];
                 let draw = &builder.code[setup_end..];
@@ -1545,8 +1578,8 @@ fn compile_plan(
         } else if matches!(node.operation,NodeOp::InstanceLocal | NodeOp::InstanceContext | NodeOp::InstanceWave | NodeOp::InstanceRadial |
             NodeOp::InstanceSelector { .. } | NodeOp::CharacterContext | NodeOp::CharacterReplace { .. } |
             NodeOp::InstanceLinear | NodeOp::InstanceNoise | NodeOp::InstanceRandom | NodeOp::InstanceLayer { .. } |
-            NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceMorph) || dependent {
-            if uses_local && matches!(node.operation,NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceMorph) {
+            NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceHistory { .. } | NodeOp::InstanceMorph) || dependent {
+            if uses_local && matches!(node.operation,NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceHistory { .. } | NodeOp::InstanceMorph) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"local coordinates cannot drive the transform that defines them"));
             }
             if uses_local || matches!(node.operation,NodeOp::InstanceLocal) { local.insert(id.clone()); }
@@ -1556,6 +1589,9 @@ fn compile_plan(
             scoped.insert(id.clone());
         } else {
             builder.emit(node)?;
+        }
+        if has_dynamics && builder.code.len() > block_start && !matches!(node.operation,NodeOp::InstanceRender | NodeOp::InstanceFieldPreview) {
+            global_blocks.push(block_start..builder.code.len());
         }
     }
     let output = if let Some(target) = target {
@@ -1899,7 +1935,7 @@ fn ng_meta_{id}(i:i32,row:i32)->vec2<f32>{{
         resources.insert(image.resource_path(), image.shared_png());
     }
     manifest.effects[0].resources = resources.keys().cloned().collect();
-    if let Some((_, kernel)) = collision_kernel { support.push_str(&kernel); }
+    if let Some((_, kernel)) = dynamics_kernel { support.push_str(&kernel); }
     manifest.validate().map_err(|cause| Error::effect(ErrorCode::Manifest, "", cause))?;
     let emit_source = |kernel: &str, code: &str| format!("// Motion Studio .msgraph format 1; SDK 6 single-pass image target.\n{support}{kernel}\nfn graph_fx(p:vec2<f32>)->vec4<f32>{{\n{code}    return {output};\n}}\n");
     let variant = instance_kernel.and_then(|(range, kernel, fetch)| {
@@ -2397,7 +2433,7 @@ impl<'a> Builder<'a> {
             let [offset,speed,delay,align,cycle]=["offset","speed","delay","align","cycle"].map(|p|self.input(source,p).expr);
             let closed=matches!(nodes[path.as_str()].operation,NodeOp::PathShape {closed:true,..});
             self.samples+=24;
-            format!("ng_along_path({base},f32(ng_i),{row},abs({size}),{warp},{offset},{speed},{delay},{align},{closed} || {cycle})")
+            format!("ng_along_path({base},f32(ng_i),{row},abs({size}),{warp},{offset},{speed},{delay},{align},{closed} || {cycle},fx.clock)")
         } else if let NodeOp::InstanceSpline { closed, .. } = &nodes[source].operation {
             let row=self.path_rows[source];
             let offset = self.input(source,"offset").expr;
@@ -2986,7 +3022,7 @@ impl<'a> Builder<'a> {
                 let replace=optional("replace_color","false");
                 self.put(node,"instances",ValueType::Instances,format!("ng_effect({base},{w},{shift},{angle},{scale},ng_to_straight({tint}),{amount},{opacity},{replace})"),None,false);
             }
-            InstanceConnect | InstanceCollision => self.put(node,"instances",ValueType::Instances,input("instances").expr,None,false),
+            InstanceConnect | InstanceCollision | InstanceHistory { .. } => self.put(node,"instances",ValueType::Instances,input("instances").expr,None,false),
             InstanceRead | InstanceMorph | InstanceRender | InstanceFieldPreview => unreachable!(),
             PathRepeat => {
                 let p = input("position").expr;

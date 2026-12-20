@@ -45,11 +45,11 @@ fn ng_sample_path(row:i32,extent:vec2<f32>,progress:f32,warp:vec4<f32>)->vec4<f3
     let len=length(b-a);
     return vec4<f32>(mix(a,b,ratio),select(vec2<f32>(1.0,0.0),(b-a)/max(len,1.0e-7),len>1.0e-7));
 }
-fn ng_along_path(base:ng_instance,idx:f32,row:i32,extent:vec2<f32>,warp:vec4<f32>,offset:f32,speed:f32,delay:f32,follow:bool,cycle:bool)->ng_instance{
+fn ng_along_path(base:ng_instance,idx:f32,row:i32,extent:vec2<f32>,warp:vec4<f32>,offset:f32,speed:f32,delay:f32,follow:bool,cycle:bool,clock:vec4<f32>)->ng_instance{
     var item=base;
     let step_count=select(max(base.count-1.0,1.0),base.count,cycle);
-    let travel=speed*fx.clock.x;
-    let stagger=idx*delay*speed/max(fx.clock.z,0.0001);
+    let travel=speed*clock.x;
+    let stagger=idx*delay*speed/max(clock.z,0.0001);
     let progress=idx/step_count+offset+select(travel,fract(travel),cycle)-stagger;
     let pose=ng_sample_path(row,extent,select(progress,fract(progress),cycle),warp);
     item.center=fx.size.xy*0.5+pose.xy;

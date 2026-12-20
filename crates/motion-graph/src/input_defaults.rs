@@ -209,6 +209,12 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
         }
         NodeOp::InstanceRead => add("index", InputValue::Float(0.)),
         NodeOp::InstanceMorph => add("progress", InputValue::Float(0.5)),
+        NodeOp::InstanceHistory { .. } => {
+            add("samples", InputValue::Float(6.));
+            add("interval", InputValue::Float(1.));
+            add("decay", InputValue::Float(0.72));
+            add("strength", InputValue::Float(1.));
+        }
         NodeOp::InstanceCollision => {
             add("radius", InputValue::Float(24.));
             add("strength", InputValue::Float(1.));
