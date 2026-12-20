@@ -752,6 +752,11 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
             ],
             vec![("coverage", ValueType::Float)],
         ),
+        NodeOp::ImagePass => (vec![("color", ValueType::Color)], vec![("image", ValueType::Image)]),
+        NodeOp::ImageFeedback { count, interval, mode } => {
+            stages::settings(&node.id,count,interval,mode)?;
+            (vec![("current",ValueType::Color),("decay",ValueType::Float),("shift",ValueType::Vec2),("zoom",ValueType::Float)],vec![("color",ValueType::Color)])
+        }
         NodeOp::ColorOutput => (vec![("color", ValueType::Color)], vec![]),
         NodeOp::Unsupported { feature } => {
             let (_, reason) = unsupported_reason(feature);
@@ -1265,6 +1270,8 @@ pub(crate) fn compile_preview_mode(
 
 #[path = "collision.rs"]
 mod collision;
+#[path = "stages.rs"]
+mod stages;
 
 fn compile_plan(
     document: &GraphDocument,
@@ -1274,17 +1281,32 @@ fn compile_plan(
     editable: bool,
     cache: Option<&mut crate::EditableCompiler>,
 ) -> Result<CompiledGraph> {
+    if document.nodes.iter().any(|n| stages::boundary(&n.operation) && plan.reachable_nodes.contains(&n.id)) {
+        return stages::compile(document,options,plan,target);
+    }
+    compile_stage(document,options,plan,target,editable,cache,None)
+}
+
+fn compile_stage(
+    document: &GraphDocument,
+    options: &CompileOptions,
+    plan: &ValidationReport,
+    target: Option<&PortRef>,
+    editable: bool,
+    cache: Option<&mut crate::EditableCompiler>,
+    stage: Option<&stages::Stage>,
+) -> Result<CompiledGraph> {
     let mut manifest = make_manifest(document, options)?;
     let mut builder = Builder::new(document, plan, editable);
     let nodes: BTreeMap<_, _> = document.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     if let Some(target) = target {
         builder.code.push_str(&format!("    // preview {}.{}\n", target.node, target.port));
     }
-    let emission = crate::compiler_order::emission_order(document,
-        target.map_or(plan.output_node.as_str(), |target| target.node.as_str()));
+    let root = target.map_or(plan.output_node.as_str(), |target| target.node.as_str());
+    let emission = crate::compiler_order::emission_order(document,stage.map_or(root, |s| s.root));
     let mut scoped = BTreeSet::new();
     let mut splines = Vec::new();
-    for id in &emission {
+    for id in stage.map_or(&emission[..], |s| s.order) {
         if matches!(nodes[id.as_str()].operation, NodeOp::InstancePathField { .. } | NodeOp::PathShape { .. } | NodeOp::InstanceSpline { .. }) {
             builder.path_rows.insert(id.clone(),splines.len()*2);
             splines.push(&nodes[id.as_str()].operation);
@@ -1587,14 +1609,16 @@ fn compile_plan(
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"instance context requires an effector followed by an instance renderer"));
             }
             scoped.insert(id.clone());
-        } else {
+        } else if !stage.is_some_and(|s| s.cut && s.root==id) {
             builder.emit(node)?;
         }
         if has_dynamics && builder.code.len() > block_start && !matches!(node.operation,NodeOp::InstanceRender | NodeOp::InstanceFieldPreview) {
             global_blocks.push(block_start..builder.code.len());
         }
     }
-    let output = if let Some(target) = target {
+    let output = if let Some(s) = stage.filter(|s| s.cut) {
+        s.result(&mut builder,nodes[s.root])?
+    } else if let Some(target) = target {
         let symbol = &builder.symbols[target];
         let ty = node_ports(nodes[target.node.as_str()], &document.public_parameters)?.outputs
             [&target.port];
@@ -1937,7 +1961,13 @@ fn ng_meta_{id}(i:i32,row:i32)->vec2<f32>{{
     manifest.effects[0].resources = resources.keys().cloned().collect();
     if let Some((_, kernel)) = dynamics_kernel { support.push_str(&kernel); }
     manifest.validate().map_err(|cause| Error::effect(ErrorCode::Manifest, "", cause))?;
-    let emit_source = |kernel: &str, code: &str| format!("// Motion Studio .msgraph format 1; SDK 6 single-pass image target.\n{support}{kernel}\nfn graph_fx(p:vec2<f32>)->vec4<f32>{{\n{code}    return {output};\n}}\n");
+    let emit_source = |kernel: &str, code: &str| {
+        let source = format!("{support}{kernel}\nfn graph_fx(p:vec2<f32>)->vec4<f32>{{\n{code}    return {output};\n}}\n");
+        match stage {
+            Some(s) => s.source(source),
+            None => format!("// Motion Studio .msgraph format 1; SDK 6 single-pass image target.\n{source}"),
+        }
+    };
     let variant = instance_kernel.and_then(|(range, kernel, fetch)| {
         let mut code = builder.code.clone();
         code.replace_range(range, &fetch);
@@ -2540,6 +2570,10 @@ impl<'a> Builder<'a> {
                     format!("ng_uv_mapping({},{},{},{},{})", input("coordinate").expr,
                         input("translation").expr, input("rotation").expr,
                         input("scale").expr, input("pivot").expr), None, false);
+            }
+            ImageFeedback { .. } => self.put(node,"color",ValueType::Color,"sample_input(p)".into(),None,true),
+            ImagePass => {
+                self.symbols.insert(PortRef::new(&node.id,"image"),Symbol{expr:String::new(),constant:None,image:Some(ImageHandle::Host(ImageSource::Input))});
             }
             Image { source } => {
                 self.symbols.insert(

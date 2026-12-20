@@ -324,6 +324,8 @@ pub enum NodeOp {
     SdfSmoothUnion,
     SdfFill,
     SdfStroke,
+    ImagePass,
+    ImageFeedback { count: String, interval: String, mode: String },
     ColorOutput,
     /// Known future/PC capabilities remain explicit and block N1 compilation.
     Unsupported {
@@ -443,6 +445,8 @@ impl NodeOp {
             Self::SdfSmoothUnion => "sdf_smooth_union",
             Self::SdfFill => "sdf_fill",
             Self::SdfStroke => "sdf_stroke",
+            Self::ImagePass => "image_pass",
+            Self::ImageFeedback { .. } => "image_feedback",
             Self::ColorOutput => "color_output",
             Self::Unsupported { .. } => "unsupported",
         }
@@ -559,6 +563,8 @@ impl NodeOp {
             Self::SdfSmoothUnion => ("SDF平滑并集", "SDF Smooth Union"),
             Self::SdfFill => ("SDF填充", "SDF Fill"),
             Self::SdfStroke => ("SDF描边", "SDF Stroke"),
+            Self::ImagePass => ("图像缓存", "Image Pass"),
+            Self::ImageFeedback { .. } => ("图像反馈", "Image Feedback"),
             Self::ColorOutput => ("颜色输出", "Color Output"),
             Self::Unsupported { .. } => ("尚不支持", "Unsupported"),
         }
@@ -919,6 +925,8 @@ impl GraphDocument {
                         "sdf_smooth_union",
                         "sdf_fill",
                         "sdf_stroke",
+                        "image_pass",
+                        "image_feedback",
                         "color_output",
                         "unsupported",
                     ];

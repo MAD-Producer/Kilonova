@@ -670,6 +670,29 @@ fn instance_fields_compile_in_the_renderers_scope() {
 }
 
 #[test]
+fn image_stages_roundtrip_and_enforce_sampling_limits() {
+    let opts=CompileOptions::default();
+    for (op,n) in [
+        (NodeOp::ImagePass,2),
+        (NodeOp::ImageFeedback{count:"8".into(),interval:"2".into(),mode:"over".into()},8),
+    ] {
+        let original=graph_for(op);
+        let doc=GraphDocument::from_json(&original.to_json().unwrap()).unwrap();
+        let built=compile(&doc,&opts).unwrap();
+        assert_eq!(built.report.passes,n);
+        let bytes=built.package_bytes(&built.manifest).unwrap();
+        let package=motion_effects::EffectPackage::from_bytes(bytes.clone()).unwrap();
+        assert_eq!(package.shaders.len(),n);
+        let editable=compile_editable(&doc,&opts).unwrap();
+        assert_eq!(editable.package_bytes(&editable.manifest).unwrap(),bytes);
+    }
+    for (count,interval,mode) in [("1","1","max"),("9","1","max"),("3","0","max"),("2","1","bad")] {
+        let node=Node::new("bad",NodeOp::ImageFeedback{count:count.into(),interval:interval.into(),mode:mode.into()});
+        assert!(node_ports(&node,&[]).is_err());
+    }
+}
+
+#[test]
 fn every_n1_node_and_dynamic_math_variant_compiles_to_validated_wgsl_and_gles300() {
     let mut operations = vec![
         NodeOp::Time,
