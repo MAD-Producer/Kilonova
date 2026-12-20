@@ -1,5 +1,49 @@
-fn ng_path_vertex(i:i32,row:i32,extent:vec2<f32>)->vec2<f32>{
-    return (vec2<f32>(ng_axis(i,row),ng_axis(i,row+1))*2.0-vec2<f32>(1.0))*extent;
+fn ng_path_rand(x:f32)->f32{
+    let a=fract(x*0.1031);
+    return fract((a+33.33)*a*(a+7.17))*2.0-1.0;
+}
+fn ng_path_vertex(i:i32,row:i32,extent:vec2<f32>,warp:vec4<f32>)->vec2<f32>{
+    let p=(vec2<f32>(ng_axis(i,row),ng_axis(i,row+1))*2.0-vec2<f32>(1.0))*extent;
+    if warp.x==0.0 {return p;}
+    let v=vec2<f32>(ng_axis(1025+i,row),ng_axis(1025+i,row+1))*extent;
+    let looped=ng_axis(1024,row+1)>0.5;
+    let freq=select(warp.y,round(warp.y),looped);
+    let u=ng_axis(512+i,row)*freq+warp.z;
+    var d=sin(6.2831853*u);
+    if warp.w>0.5 {
+        let period=max(abs(freq),1.0);
+        let cells=vec2<f32>(floor(u),floor(u)+1.0);
+        let keys=select(cells,cells-floor(cells/period)*period,looped);
+        d=mix(ng_path_rand(keys.x),ng_path_rand(keys.y),smoothstep(0.0,1.0,fract(u)));
+    }
+    return p+vec2<f32>(-v.y,v.x)*(warp.x*d/max(length(v),0.000001));
+}
+fn ng_path_bisect(row:i32,t:f32,bounds:vec2<i32>)->vec2<i32>{
+    let mid=(bounds.x+bounds.y)/2;
+    return select(vec2<i32>(bounds.x,mid),vec2<i32>(mid,bounds.y),ng_axis(512+mid,row)<=t);
+}
+fn ng_sample_path(row:i32,extent:vec2<f32>,progress:f32,warp:vec4<f32>)->vec4<f32>{
+    let count=i32(round(ng_axis(1024,row)*256.0));
+    if count<1 {return vec4<f32>(ng_path_vertex(0,row,extent,warp),1.0,0.0);}
+    let t=clamp(progress,0.0,1.0);
+    let b0=vec2<i32>(0,count);
+    let b1=ng_path_bisect(row,t,b0);
+    let b2=ng_path_bisect(row,t,b1);
+    let b3=ng_path_bisect(row,t,b2);
+    let b4=ng_path_bisect(row,t,b3);
+    let b5=ng_path_bisect(row,t,b4);
+    let b6=ng_path_bisect(row,t,b5);
+    let b7=ng_path_bisect(row,t,b6);
+    let b8=ng_path_bisect(row,t,b7);
+    let lo=b8.x;
+    let hi=b8.y;
+    let a=ng_path_vertex(lo,row,extent,warp);
+    let b=ng_path_vertex(hi,row,extent,warp);
+    let left=ng_axis(512+lo,row);
+    let right=ng_axis(512+hi,row);
+    let ratio=select(clamp((t-left)/max(right-left,1.0e-8),0.0,1.0),1.0,t>=1.0);
+    let len=length(b-a);
+    return vec4<f32>(mix(a,b,ratio),select(vec2<f32>(1.0,0.0),(b-a)/max(len,1.0e-7),len>1.0e-7));
 }
 fn ng_path_piece(x:f32,y:f32,len:f32,r:f32,interval:vec2<f32>,span:vec2<f32>,cap:i32,closing:bool)->f32{
     let lo=max(interval.x,span.x);
@@ -13,7 +57,7 @@ fn ng_path_piece(x:f32,y:f32,len:f32,r:f32,interval:vec2<f32>,span:vec2<f32>,cap
     if tip && cap==0 {return length(vec2<f32>(max(edge,0.0),y))-r;}
     return max(y-r,edge-select(0.0,r,tip && cap==2));
 }
-fn ng_paint_path(p:vec2<f32>,row:i32,extent:vec2<f32>,scale:f32,width:f32,stroke:vec4<f32>,fill:vec4<f32>,start:f32,end:f32,offset:f32,closed:bool,cap:i32,rounded:bool)->vec4<f32>{
+fn ng_paint_path(p:vec2<f32>,row:i32,extent:vec2<f32>,scale:f32,width:f32,stroke:vec4<f32>,fill:vec4<f32>,start:f32,end:f32,offset:f32,closed:bool,cap:i32,rounded:bool,warp:vec4<f32>)->vec4<f32>{
     let count=i32(round(ng_axis(1024,row)*256.0));
     let d=clamp(end,0.0,1.0)-clamp(start,0.0,1.0);
     let span=select(d,d+1.0,d<0.0);
@@ -24,15 +68,15 @@ fn ng_paint_path(p:vec2<f32>,row:i32,extent:vec2<f32>,scale:f32,width:f32,stroke
     let interval=vec2<f32>(origin,origin+span);
     let closing=closed && span>=1.0;
     let r=max(0.0,width*0.5);
-    var a=ng_path_vertex(0,row,extent);
-    var previous=a-ng_path_vertex(count-1,row,extent);
+    var a=ng_path_vertex(0,row,extent,warp);
+    var previous=a-ng_path_vertex(count-1,row,extent,warp);
     var t=0.0;
     var ink=1.0e20;
     var border=1.0e20;
     var inside=false;
     for(var seg=1;seg<=PATH_LIMIT;seg=seg+1){
         if seg>count {break;}
-        let b=ng_path_vertex(seg,row,extent);
+        let b=ng_path_vertex(seg,row,extent,warp);
         let u=select(ng_axis(512+seg,row),1.0,seg==count);
         let v=b-a;
         let len=length(v);

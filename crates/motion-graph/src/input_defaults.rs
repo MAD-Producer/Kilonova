@@ -177,7 +177,13 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("offset", InputValue::Float(0.));
             add("align", InputValue::Bool(true));
         }
-        NodeOp::ShapeSelect => add("index", InputValue::Float(0.)),
+        NodeOp::ShapeSelect | NodeOp::ShapeList { .. } => add("index", InputValue::Float(0.)),
+        NodeOp::PathSample => add("progress",InputValue::Float(0.5)),
+        NodeOp::PathDeform { .. } => {
+            add("amplitude",InputValue::Float(15.));
+            add("frequency",InputValue::Float(3.));
+            add("phase",InputValue::Float(0.));
+        }
         NodeOp::ShapeTransform => {
             add("shift", InputValue::Vec2([0.,0.]));
             add("rotation", InputValue::Float(0.));

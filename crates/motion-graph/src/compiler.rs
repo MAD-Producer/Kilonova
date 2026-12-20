@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const HARD_MAX_NODES: usize = 1024;
+const SHAPE_SLOTS: [&str;8]=["a","b","c","d","e","f","g","h"];
 const NUMBER_LIMIT: f32 = 1.0e12;
 const DIV_EPSILON: f32 = 1.0e-6;
 
@@ -464,6 +465,21 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
         }
         NodeOp::InstancePath => (vec![("shape", ValueType::Shape), ("start", ValueType::Vec2), ("control_a", ValueType::Vec2), ("control_b", ValueType::Vec2), ("end", ValueType::Vec2), ("copies", ValueType::Float), ("offset", ValueType::Float), ("align", ValueType::Bool)], vec![("instances", ValueType::Instances)]),
         NodeOp::ShapeMerge => (vec![("a",ValueType::Shape),("b",ValueType::Shape)],vec![("shape",ValueType::Shape)]),
+        NodeOp::ShapeList {count} => {
+            let n=count.parse::<usize>().ok().filter(|n|(2..=8).contains(n))
+                .ok_or_else(||Error::invalid(ErrorCode::InvalidValue,Some(&node.id),Some("count"),"expected 2 to 8 shapes"))?;
+            let mut slots=vec![("index",ValueType::Float)];
+            slots.extend(SHAPE_SLOTS[..n].iter().map(|&name|(name,ValueType::Shape)));
+            (slots,vec![("shape",ValueType::Shape)])
+        }
+        NodeOp::PathDeform {mode} => {
+            if !matches!(mode.as_str(),"wave"|"noise"){
+                return Err(Error::invalid(ErrorCode::InvalidValue,Some(&node.id),Some("mode"),"expected wave or noise"));
+            }
+            (vec![("path",ValueType::Shape),("amplitude",ValueType::Float),("frequency",ValueType::Float),("phase",ValueType::Float)],vec![("shape",ValueType::Shape)])
+        }
+        NodeOp::PathSample => (vec![("path",ValueType::Shape),("progress",ValueType::Float)],
+            vec![("position",ValueType::Vec2),("tangent",ValueType::Vec2),("normal",ValueType::Vec2),("angle",ValueType::Float)]),
         NodeOp::ShapeSelect => (vec![("a",ValueType::Shape),("b",ValueType::Shape),("index",ValueType::Float)],vec![("shape",ValueType::Shape)]),
         NodeOp::ShapeTransform => (vec![("source",ValueType::Shape),("shift",ValueType::Vec2),("rotation",ValueType::Float),("scale",ValueType::Vec2)],vec![("shape",ValueType::Shape)]),
         NodeOp::InstanceShape => (vec![("half_size", ValueType::Vec2), ("radius", ValueType::Float), ("color", ValueType::Color)], vec![("shape", ValueType::Shape)]),
@@ -1258,17 +1274,32 @@ fn compile_plan(
         }
     }
     let mut local = BTreeSet::new();
+    let mut scoped_paths = BTreeSet::new();
+    let mut dense_paths = BTreeSet::new();
     let mut expanded = 0;
     for id in &emission {
         let node = nodes[id.as_str()];
-        let dependent = !scoped.is_empty() && document.connections.iter().any(|e| e.to.node == *id && scoped.contains(&e.from.node));
+        let mut dependent = !scoped.is_empty() && document.connections.iter().any(|e| e.to.node == *id && scoped.contains(&e.from.node));
+        if matches!(node.operation,NodeOp::PathSample | NodeOp::PathDeform { .. }) {
+            let path=&builder.incoming[&PortRef::new(id,"path")].node;
+            let deform=matches!(node.operation,NodeOp::PathDeform { .. });
+            if matches!(nodes[path.as_str()].operation,NodeOp::PathShape { .. }) {
+                if deform {dense_paths.insert(builder.path_rows[path]);}
+            } else if deform || !matches!(nodes[path.as_str()].operation,NodeOp::PathDeform { .. }) {
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),Some("path"),"connect a path shape directly; sampling also accepts a deformed path"));
+            }
+            dependent |= scoped_paths.contains(path);
+        }
+        if dependent && matches!(node.operation,NodeOp::PathShape { .. } | NodeOp::PathDeform { .. }) {
+            scoped_paths.insert(id.clone());
+        }
         let uses_local = !local.is_empty() && document.connections.iter().any(|e| e.to.node == *id && local.contains(&e.from.node));
         if matches!(node.operation,NodeOp::InstanceText { .. }) {
             if uses_local || document.connections.iter().any(|e|e.to.node==*id && e.to.port!="glyph" && scoped.contains(&e.from.node)) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"use an effector for per-instance text transforms"));
             }
             builder.emit(node)?;
-        } else if matches!(node.operation,NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform | NodeOp::PathShape { .. }) {
+        } else if matches!(node.operation,NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform | NodeOp::PathShape { .. } | NodeOp::ShapeList { .. } | NodeOp::PathDeform { .. }) {
             if uses_local {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"shape placement cannot depend on its own local coordinates"));
             }
@@ -1352,7 +1383,7 @@ fn compile_plan(
                 builder.emit(nodes[name.as_str()])?;
             }
             let item = builder.input(id, "instances").expr;
-            if matches!(nodes[shape.as_str()].operation, NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform | NodeOp::PathShape { .. }) {
+            if matches!(nodes[shape.as_str()].operation, NodeOp::ShapeMerge | NodeOp::ShapeSelect | NodeOp::ShapeTransform | NodeOp::PathShape { .. } | NodeOp::ShapeList { .. } | NodeOp::PathDeform { .. }) {
                 builder.code.push_str(&format!("        let child_p=ng_local_point({item},p);\n        let child_s=min(abs({item}.scale.x),abs({item}.scale.y));\n        if child_s<0.00001 {{continue;}}\n        let child_tint={item}.shape.color;\n"));
                 builder.draw_shape(&nodes, &local, &shape, &acc, "child_p", "child_s", &mut expanded, 0)?;
                 builder.code.push_str("    }\n");
@@ -1442,7 +1473,7 @@ fn compile_plan(
     };
     let mut support = helpers(document.alpha_mode);
     let used = |f: fn(&NodeOp) -> bool| plan.reachable_nodes.iter().any(|id| f(&nodes[id.as_str()].operation));
-    if used(|op| matches!(op,NodeOp::InstanceRender | NodeOp::InstanceFieldPreview | NodeOp::InstanceShape | NodeOp::InstanceRing | NodeOp::InstanceGrid | NodeOp::InstanceText { .. })) {
+    if used(|op| matches!(op,NodeOp::InstanceRender | NodeOp::InstanceFieldPreview | NodeOp::InstanceShape | NodeOp::InstanceRing | NodeOp::InstanceGrid | NodeOp::InstanceText { .. } | NodeOp::PathShape { .. })) {
         support.push_str(r#"
 struct ng_shape { extent:vec2<f32>, radius:f32, color:vec4<f32> }
 struct ng_instance { shape:ng_shape, center:vec2<f32>, step_xy:vec2<f32>, columns:f32, count:f32, angle:f32, scale:vec2<f32> }
@@ -1693,7 +1724,7 @@ fn ng_dynamics(progress:f32,strength:f32,decay:f32,frequency:f32,mode:u32)->f32{
         _ => None,
     }).collect();
     if !splines.is_empty() {
-        let (png,helper) = crate::spline::atlas(&splines,resources.len())?;
+        let (png,helper) = crate::spline::atlas(&splines,resources.len(),&dense_paths)?;
         resources.insert("assets/graph-paths.png".into(),png.into());
         support.push_str(&helper);
     }
@@ -2043,6 +2074,14 @@ impl<'a> Builder<'a> {
         );
         self.put(node, port, ty, expr, Some(value), false);
     }
+    fn path_source(&self,id:&str)->(String,String){
+        if let NodeOp::PathDeform {mode}=&self.document.nodes.iter().find(|n|n.id==id).unwrap().operation {
+            let [a,f,t]=["amplitude","frequency","phase"].map(|p|self.input(id,p).expr);
+            let noise=if mode=="noise" {"1.0"} else {"0.0"};
+            (self.incoming[&PortRef::new(id,"path")].node.clone(),format!("vec4<f32>({a},{f},{t},{noise})"))
+        }else{(id.into(),"vec4<f32>(0.0)".into())}
+    }
+
     fn draw_shape(&mut self, nodes: &BTreeMap<&str,&Node>, local: &BTreeSet<String>, id: &str,
         acc: &str, point: &str, scale: &str, expanded: &mut usize, depth: usize) -> Result<()> {
         *expanded += 1;
@@ -2052,6 +2091,17 @@ impl<'a> Builder<'a> {
         let serial=*expanded;
         let source=|port| self.incoming[&PortRef::new(id,port)].node.clone();
         match &nodes[id].operation {
+            NodeOp::ShapeList {count} => {
+                let n=count.parse::<usize>().unwrap();
+                let key=self.input(id,"index").expr;
+                let choices=SHAPE_SLOTS[..n].iter().map(|&port|source(port)).collect::<Vec<_>>();
+                self.code.push_str(&format!("        let pick{serial}=floor({key});\n        let slot{serial}=pick{serial}-floor(pick{serial}/{n}.0)*{n}.0;\n"));
+                for (i,child) in choices.iter().enumerate() {
+                    self.code.push_str(&format!("        if slot{serial}=={i}.0 {{\n"));
+                    self.draw_shape(nodes,local,child,acc,point,scale,expanded,depth+1)?;
+                    self.code.push_str("        }\n");
+                }
+            }
             NodeOp::ShapeMerge | NodeOp::ShapeSelect => {
                 let (a,b)=(source("a"),source("b"));
                 let choose=matches!(nodes[id].operation,NodeOp::ShapeSelect);
@@ -2090,8 +2140,10 @@ impl<'a> Builder<'a> {
             let ng_local={point};
             let leaf_p=ng_local*{scale};
 "#));
-                let material=match op {
+                let (path,warp)=self.path_source(id);
+                let material=match &nodes[path.as_str()].operation {
                     NodeOp::PathShape {knots,closed,cap,join,..} => {
+                        let id=path.as_str();
                         let row=self.path_rows[id];
                         let bounds=knots.iter().flatten().fold([0.0f32;2],|b,k|[0,1].map(|i|b[i].max((2.0*k[i]-1.0).abs())));
                         let [extent,width,stroke,fill,start,end,offset]=["half_size","width","stroke","fill","start","end","offset"].map(|p|self.input(id,p).expr);
@@ -2099,11 +2151,11 @@ impl<'a> Builder<'a> {
                         let rounded=join=="round";
                         self.code.push_str(&format!(r#"
             let path_size=abs({extent});
-            leaf.shape.extent=path_size*vec2<f32>({:?},{:?})+vec2<f32>(abs({width})+2.0/{scale});
+            leaf.shape.extent=path_size*vec2<f32>({:?},{:?})+vec2<f32>(abs({width})+abs(({warp}).x)+2.0/{scale});
             if all(abs(ng_local)<=leaf.shape.extent) {{
 "#,bounds[0],bounds[1]));
                         self.samples+=4;
-                        format!("ng_paint_path(ng_local,{row},path_size,{scale},{width},ng_to_straight({stroke}),ng_to_straight({fill}),{start},{end},{offset},{closed},{cap},{rounded})")
+                        format!("ng_paint_path(ng_local,{row},path_size,{scale},{width},ng_to_straight({stroke}),ng_to_straight({fill}),{start},{end},{offset},{closed},{cap},{rounded},{warp})")
                     }
                     NodeOp::InstanceSurface | NodeOp::InstanceImage => {
                         self.code.push_str("            if !ng_outside(leaf,leaf_p) {\n                let ng_uv=ng_local/(2.0*max(abs(leaf.shape.extent),vec2<f32>(0.00001)))+vec2<f32>(0.5);\n");
@@ -2582,7 +2634,21 @@ impl<'a> Builder<'a> {
                     });
                 }
             }
-            ShapeMerge | ShapeSelect | ShapeTransform | PathShape { .. } => self.put(node,"shape",ValueType::Shape,"ng_shape(vec2<f32>(0.0),0.0,vec4<f32>(1.0))".into(),None,false),
+            ShapeMerge | ShapeSelect | ShapeTransform | PathShape { .. } | PathDeform { .. } | ShapeList { .. } => self.put(node,"shape",ValueType::Shape,"ng_shape(vec2<f32>(0.0),0.0,vec4<f32>(1.0))".into(),None,false),
+            PathSample => {
+                let (path,warp)=self.path_source(&self.incoming[&PortRef::new(&node.id,"path")].node);
+                let row=self.path_rows[&path];
+                let size=self.input(&path,"half_size").expr;
+                let t=input("progress").expr;
+                let label=format!("ng_sample{}",self.values);
+                self.values+=1;
+                self.samples+=24;
+                self.code.push_str(&format!("    let {label}=ng_sample_path({row},abs({size}),{t},{warp});\n"));
+                self.put(node,"position",ValueType::Vec2,format!("{label}.xy"),None,false);
+                self.put(node,"tangent",ValueType::Vec2,format!("{label}.zw"),None,false);
+                self.put(node,"normal",ValueType::Vec2,format!("vec2<f32>(-{label}.w,{label}.z)"),None,false);
+                self.put(node,"angle",ValueType::Float,format!("degrees(atan2({label}.w,{label}.z))"),None,false);
+            }
             InstanceShape => self.put(node,"shape",ValueType::Shape,format!("ng_shape({},{},ng_to_straight({}))",input("half_size").expr,input("radius").expr,input("color").expr),None,false),
             InstanceLocal => {
                 self.put(node,"position",ValueType::Vec2,"ng_local".into(),None,false);

@@ -311,6 +311,49 @@ fn spline_resources_survive_serialization_and_reject_bad_paths() {
 }
 
 #[test]
+fn sample_deformed_path_and_select_shapes() {
+    let mut graph=graph_for(NodeOp::Time);
+    graph.format_version=2;
+    graph.nodes.clear();
+    graph.public_parameters.clear();
+    graph.connections.clear();
+    for (id,op) in [
+        ("line",NodeOp::PathShape{knots:vec![[[0.0,0.5];3],[[1.0,0.5];3]],closed:false,uniform:true,aspect:1.0,cap:"round".into(),join:"round".into()}),
+        ("warp",NodeOp::PathDeform{mode:"noise".into()}),
+        ("sample",NodeOp::PathSample),("marker",NodeOp::InstanceShape),
+        ("move",NodeOp::ShapeTransform),("list",NodeOp::ShapeList{count:"2".into()}),
+        ("ctx",NodeOp::InstanceContext),("grid",NodeOp::InstanceGrid),
+        ("render",NodeOp::InstanceRender),("out",NodeOp::ColorOutput)
+    ] {
+        let mut node=Node::new(id,op);
+        node.input_defaults=authoring_input_defaults(&node.operation);
+        graph.nodes.push(node);
+    }
+    graph.connections.extend([
+        Connection::new("line","shape","warp","path"),
+        Connection::new("ctx","index","warp","phase"),
+        Connection::new("warp","shape","sample","path"),
+        Connection::new("sample","position","move","shift"),
+        Connection::new("sample","angle","move","rotation"),
+        Connection::new("marker","shape","move","source"),
+        Connection::new("move","shape","list","a"),
+        Connection::new("warp","shape","list","b"),
+        Connection::new("ctx","index","list","index"),
+        Connection::new("list","shape","grid","shape"),
+        Connection::new("grid","instances","render","instances"),
+        Connection::new("render","color","out","color"),
+    ]);
+    let run=|g:&GraphDocument|compile(g,&CompileOptions::default());
+    assert_eq!(run(&graph).unwrap().report.package_resource_textures,1);
+    graph.connections[2]=Connection::new("marker","shape","sample","path");
+    assert!(run(&graph).is_err());
+    graph.connections[2]=Connection::new("line","shape","sample","path");
+    assert!(run(&graph).is_ok());
+    graph.nodes[5].operation=NodeOp::ShapeList{count:"9".into()};
+    assert!(run(&graph).is_err());
+}
+
+#[test]
 fn path_shapes_share_storage_and_validate_styles() {
     let mut graph = graph_for(NodeOp::Time);
     graph.format_version = 2;
