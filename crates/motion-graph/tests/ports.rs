@@ -69,6 +69,9 @@ fn repeat_and_animation_nodes_publish_distinct_port_semantics() {
         node_port_specs(&node, &[]).unwrap()
     };
     let tile = specs(NodeOp::Tile);
+    let path = specs(NodeOp::PathRepeat);
+    assert_eq!(path.inputs["start"].semantic, PortSemantic::Uv);
+    assert_eq!(path.outputs["index"].semantic, PortSemantic::Index);
     let clock = specs(NodeOp::Clock);
     assert_eq!(clock.inputs["duration"].semantic, PortSemantic::Seconds);
     assert_eq!(clock.outputs["seconds"].semantic, PortSemantic::Seconds);

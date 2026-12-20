@@ -284,6 +284,7 @@ fn every_n1_node_and_dynamic_math_variant_compiles_to_validated_wgsl_and_gles300
         NodeOp::Mirror,
         NodeOp::PolarRepeat,
         NodeOp::Tile,
+        NodeOp::PathRepeat,
         NodeOp::IndexContext,
         NodeOp::Stagger,
         NodeOp::Random,

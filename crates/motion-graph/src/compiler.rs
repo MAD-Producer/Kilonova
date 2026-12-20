@@ -411,6 +411,13 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
                 ("count", ValueType::Float),
             ],
         ),
+        NodeOp::PathRepeat => (
+            vec![("position", ValueType::Vec2), ("start", ValueType::Vec2),
+                ("control_a", ValueType::Vec2), ("control_b", ValueType::Vec2),
+                ("end", ValueType::Vec2), ("copies", ValueType::Float)],
+            vec![("center", ValueType::Vec2), ("coordinate", ValueType::Vec2),
+                ("index", ValueType::Float), ("count", ValueType::Float)],
+        ),
         NodeOp::Tile => (
             vec![("coordinate", ValueType::Vec2), ("grid_count", ValueType::Vec2)],
             vec![
@@ -1184,6 +1191,29 @@ fn compile_plan(
     }
     if used(|op| matches!(op, NodeOp::ColorRamp { .. })) {
         support.push_str(include_str!("ramp.wgsl"));
+    }
+    if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::PathRepeat)) {
+        support.push_str(r#"
+fn ng_path_repeat(p:vec2<f32>,a:vec2<f32>,b:vec2<f32>,c:vec2<f32>,d:vec2<f32>,copies:f32,size:vec2<f32>)->vec4<f32>{
+    let count=clamp(floor(copies+0.5),1.0,64.0);
+    var result=vec4<f32>(a*size,0.0,count);
+    var best=dot(p-result.xy,p-result.xy);
+    for(var i=1u;i<64u;i=i+1u){
+        if f32(i)<count {
+            let t=f32(i)/max(count-1.0,1.0);
+            let u=1.0-t;
+            let point=(a*u*u*u+3.0*b*t*u*u+3.0*c*t*t*u+d*t*t*t)*size;
+            let delta=p-point;
+            let dist=dot(delta,delta);
+            if dist<best {
+                best=dist;
+                result=vec4<f32>(point,f32(i),count);
+            }
+        }
+    }
+    return result;
+}
+"#);
     }
     if plan.reachable_nodes.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Tile | NodeOp::IndexContext)) {
         support.push_str(r#"struct ng_tile_result{coordinate:vec2<f32>,cell:vec2<f32>,index:f32,count:f32,center:vec2<f32>,size:vec2<f32>,grid:vec2<f32>,}
@@ -2037,6 +2067,17 @@ impl<'a> Builder<'a> {
                         image: None,
                     });
                 }
+            }
+            PathRepeat => {
+                let p = input("position").expr;
+                let args = ["start", "control_a", "control_b", "end", "copies"].map(|port| input(port).expr);
+                let var = format!("ng{}", self.values);
+                self.values += 1;
+                self.code.push_str(&format!("    let {var}=ng_path_repeat({p},{},fx.size.xy);\n", args.join(",")));
+                self.put(node, "center", ValueType::Vec2, format!("{var}.xy"), None, false);
+                self.put(node, "coordinate", ValueType::Vec2, format!("({p})-{var}.xy"), None, false);
+                self.put(node, "index", ValueType::Float, format!("{var}.z"), None, false);
+                self.put(node, "count", ValueType::Float, format!("{var}.w"), None, false);
             }
             Tile => {
                 let result = format!("ng_tile({},{},fx.size.xy)", input("coordinate").expr, input("grid_count").expr);
