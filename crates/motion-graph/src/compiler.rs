@@ -510,6 +510,7 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
             }
             (vec![("instances",ValueType::Instances),("samples",ValueType::Float),("interval",ValueType::Float),("decay",ValueType::Float),("strength",ValueType::Float)],vec![("instances",ValueType::Instances)])
         }
+        NodeOp::InstanceBounds => (vec![("instances",ValueType::Instances),("gap",ValueType::Float),("strength",ValueType::Float)],vec![("instances",ValueType::Instances)]),
         NodeOp::InstanceCollision => (vec![("instances",ValueType::Instances),("radius",ValueType::Float),("strength",ValueType::Float),("range",ValueType::Float),("force",ValueType::Float)],vec![("instances",ValueType::Instances)]),
         NodeOp::InstanceConnect => (vec![("instances",ValueType::Instances),("width",ValueType::Float),("limit",ValueType::Float),("closed",ValueType::Bool),("color",ValueType::Color)],vec![("instances",ValueType::Instances)]),
         NodeOp::InstanceRender => (vec![("instances", ValueType::Instances)], vec![("color", ValueType::Color)]),
@@ -1352,7 +1353,7 @@ fn compile_stage(
     let mut instance_kernel = None;
     let mut dynamics_kernel = None;
     let mut global_blocks = Vec::new();
-    let has_dynamics = emission.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::InstanceCollision | NodeOp::InstanceHistory { .. }));
+    let has_dynamics = emission.iter().any(|id| matches!(nodes[id.as_str()].operation, NodeOp::InstanceCollision | NodeOp::InstanceBounds | NodeOp::InstanceHistory { .. }));
     let mut expanded = 0;
     for id in &emission {
         let node = nodes[id.as_str()];
@@ -1428,8 +1429,8 @@ fn compile_stage(
                         history = Some((source, mode.as_str()));
                     }
                     NodeOp::InstanceHistory { .. } => return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"请在实例变换与重映射后接入一次实例历史")),
-                    NodeOp::InstanceCollision if collision.is_none() && history.is_none() && !transformed => collision=Some(source),
-                    NodeOp::InstanceCollision => return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"请在所有实例变换和重映射后接入一次实例碰撞")),
+                    NodeOp::InstanceCollision | NodeOp::InstanceBounds if collision.is_none() && history.is_none() && !transformed => collision=Some(source),
+                    NodeOp::InstanceCollision | NodeOp::InstanceBounds => return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"请在所有实例变换和重映射后接入一次实例碰撞")),
                     NodeOp::InstanceConnect if links.is_none()=>links=Some(source),
                     NodeOp::InstanceConnect=>return Err(Error::invalid(ErrorCode::InvalidValue,Some(source),None,"use one connection node per instance chain")),
                     _=>break,
@@ -1495,10 +1496,13 @@ fn compile_stage(
                             return Err(Error::invalid(ErrorCode::TypeMismatch,Some(control),None,"历史与碰撞参数须由所有实例共享"));
                         }
                     }
-                    let controls = collision.map(|n| ["radius","strength","range","force"].map(|p|builder.input(n,p).expr));
+                    let bounds=collision.is_some_and(|n|matches!(nodes[n].operation,NodeOp::InstanceBounds));
+                    let controls=collision.map(|n|if bounds {
+                        [builder.input(n,"gap").expr,builder.input(n,"strength").expr,"0.0".into(),"0.0".into()]
+                    }else{["radius","strength","range","force"].map(|p|builder.input(n,p).expr)});
                     let replay = history.map(|(n,mode)| (mode, ["samples","interval","decay","strength"].map(|p|builder.input(n,p).expr)));
                     let globals: Vec<&str> = global_blocks.iter().map(|range: &std::ops::Range<usize>| &builder.code[range.clone()]).collect();
-                    let kernel = collision::kernel(name, &globals, &builder.code[setup_start..setup_end], &item, &limit, controls, replay)?;
+                    let kernel = collision::kernel(name, &globals, &builder.code[setup_start..setup_end], &item, &limit, controls, bounds, replay)?;
                     dynamics_kernel = Some((key, kernel));
                 }
                 if trail {
@@ -1634,8 +1638,8 @@ fn compile_stage(
         } else if matches!(node.operation,NodeOp::InstanceLocal | NodeOp::InstanceContext | NodeOp::InstanceWave | NodeOp::InstanceRadial |
             NodeOp::InstanceSelector { .. } | NodeOp::CharacterContext | NodeOp::CharacterReplace { .. } |
             NodeOp::InstanceLinear | NodeOp::InstanceNoise | NodeOp::InstanceRandom | NodeOp::InstanceLayer { .. } |
-            NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceHistory { .. } | NodeOp::InstanceMorph) || dependent {
-            if uses_local && matches!(node.operation,NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceHistory { .. } | NodeOp::InstanceMorph) {
+            NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceBounds | NodeOp::InstanceHistory { .. } | NodeOp::InstanceMorph) || dependent {
+            if uses_local && matches!(node.operation,NodeOp::InstanceTransform | NodeOp::InstanceConnect | NodeOp::InstanceCollision | NodeOp::InstanceBounds | NodeOp::InstanceHistory { .. } | NodeOp::InstanceMorph) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"local coordinates cannot drive the transform that defines them"));
             }
             if uses_local || matches!(node.operation,NodeOp::InstanceLocal) { local.insert(id.clone()); }
@@ -3141,7 +3145,7 @@ impl<'a> Builder<'a> {
                 let replace=optional("replace_color","false");
                 self.put(node,"instances",ValueType::Instances,format!("ng_effect({base},{w},{shift},{angle},{scale},ng_to_straight({tint}),{amount},{opacity},{replace})"),None,false);
             }
-            InstanceConnect | InstanceCollision | InstanceHistory { .. } => self.put(node,"instances",ValueType::Instances,input("instances").expr,None,false),
+            InstanceConnect | InstanceCollision | InstanceBounds | InstanceHistory { .. } => self.put(node,"instances",ValueType::Instances,input("instances").expr,None,false),
             InstanceRead | InstanceMorph | InstanceRender | InstanceFieldPreview => unreachable!(),
             PathRepeat => {
                 let p = input("position").expr;

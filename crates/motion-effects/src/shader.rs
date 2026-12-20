@@ -17,6 +17,7 @@ mod legacy_select;
 
 pub const UNIFORM_BYTES: usize = 7 * 16 + 32 * 16;
 pub const INSTANCE_NEIGHBOR: &str = "fn ng_neighbor(i:u32)->vec2<f32>{return ng_contact_base(i).center;}";
+pub const INSTANCE_BOUNDS: &str = "fn ng_neighbor_box(i:u32)->vec4<f32>{return ng_box(ng_contact_base(i));}";
 pub const INSTANCE_FETCH: &str = "fn ng_instance_fetch(i:u32)->ng_instance{return ng_instance_eval(i);}";
 pub const INSTANCE_AGE: &str = "fn ng_history_age(slot:u32)->u32{return slot/256u;}";
 pub const INSTANCE_TABLE_BYTES: u64 = 96 * 256 * 8;
@@ -66,7 +67,18 @@ impl CompiledShader {
         if self.sprite || !self.wgsl.contains(INSTANCE_FETCH) {
             return None;
         }
-        let (text, preload) = if self.wgsl.contains(INSTANCE_NEIGHBOR) {
+        let (text, preload) = if self.wgsl.contains(INSTANCE_BOUNDS) {
+            (self.wgsl.replacen(INSTANCE_BOUNDS, r#"
+var<workgroup> ng_boxes:array<vec4<f32>,256>;
+fn ng_neighbor_box(i:u32)->vec4<f32>{return ng_boxes[i];}
+"#, 1), r#"
+    for(var block_index=0u;block_index<4u;block_index=block_index+1u){
+        let slot=id.x%64u+64u*block_index;
+        ng_boxes[slot]=ng_box(ng_contact_base(slot));
+    }
+    workgroupBarrier();
+"#)
+        } else if self.wgsl.contains(INSTANCE_NEIGHBOR) {
             (self.wgsl.replacen(INSTANCE_NEIGHBOR, r#"
 var<workgroup> ng_centers:array<vec2<f32>,256>;
 fn ng_neighbor(i:u32)->vec2<f32>{return ng_centers[i];}

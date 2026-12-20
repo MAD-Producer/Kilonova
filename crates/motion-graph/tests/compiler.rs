@@ -354,6 +354,16 @@ fn read_and_connect_the_same_morphed_instances(){
     let program=motion_effects::shader::compile(&applied.source,"graph_fx").unwrap().instance_program().unwrap();
     assert!(program.contains("workgroupBarrier()"));
     assert_eq!(applied.source.matches("fn ng_contact_base(").count(),1);
+    let mut bounded=graph.clone();
+    let node=bounded.nodes.last_mut().unwrap();
+    node.operation=NodeOp::InstanceBounds;
+    node.input_defaults=authoring_input_defaults(&node.operation);
+    let bounded=GraphDocument::from_json(&bounded.to_json().unwrap()).unwrap();
+    let source=compile(&bounded,&CompileOptions::default()).unwrap().source;
+    let shader=motion_effects::shader::compile(&source,"graph_fx").unwrap();
+    let program=shader.instance_program().unwrap();
+    assert!(program.contains("ng_boxes[slot]=ng_box(ng_contact_base(slot))"));
+    assert!(program.contains("workgroupBarrier()"));
     let mut replay = Node::new("memory", NodeOp::InstanceHistory { mode:"inertia".into() });
     replay.input_defaults=authoring_input_defaults(&replay.operation);
     graph.nodes.push(replay);

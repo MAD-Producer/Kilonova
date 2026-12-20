@@ -22,6 +22,7 @@ pub(super) fn kernel(
     item: &str,
     limit: &str,
     contact: Option<[String; 4]>,
+    bounds: bool,
     history: Option<(&str, [String; 4])>,
 ) -> Result<String> {
     let base = dependencies(prefix, &format!("{setup} {item} {limit}"));
@@ -110,6 +111,41 @@ fn ng_contact_base(idx:u32)->ng_instance{{
     let Some([radius, strength, range, force]) = contact else {
         return Ok(format!("{body}\nfn ng_instance_eval(idx:u32)->ng_instance{{return ng_contact_base(idx);}}\n{}", shader::INSTANCE_FETCH));
     };
+    if bounds {
+        return Ok(format!(r#"
+{body}
+fn ng_box(pose:ng_instance)->vec4<f32>{{
+    let size=abs(pose.shape.extent*pose.scale);
+    let extent=abs(cos(pose.angle))*size+abs(sin(pose.angle))*size.yx;
+    return vec4<f32>(pose.center,select(vec2<f32>(0.0),extent,pose.opacity>0.0 && all(size>vec2<f32>(0.0))));
+}}
+{}
+fn ng_instance_eval(idx:u32)->ng_instance{{
+    var pose=ng_contact_base(idx);
+    let own=ng_box(pose);
+    if pose.count<2.0 || own.z<=0.0 {{return pose;}}
+{params}
+    let margin=max(0.0,{radius});
+    let amount=clamp({strength},0.0,1.0);
+    if amount==0.0 {{return pose;}}
+    var push=vec2<f32>(0.0);
+    for(var i=0u;i<256u;i=i+1u){{
+        if f32(i)>=pose.count {{break;}}
+        if i==idx {{continue;}}
+        let other=ng_neighbor_box(i);
+        if other.z<=0.0 {{continue;}}
+        let diff=own.xy-other.xy;
+        let overlap=own.zw+other.zw+vec2<f32>(margin)-abs(diff);
+        if any(overlap<=vec2<f32>(0.0)) {{continue;}}
+        let direction=select(sign(diff),vec2<f32>(select(-1.0,1.0,idx>i)),abs(diff)<vec2<f32>(0.00001));
+        push+=direction*select(vec2<f32>(0.0,overlap.y),vec2<f32>(overlap.x,0.0),overlap.x<overlap.y);
+    }}
+    pose.center+=0.5*amount*push;
+    return pose;
+}}
+{}
+"#,shader::INSTANCE_BOUNDS,shader::INSTANCE_FETCH));
+    }
     Ok(format!(r#"
 {body}
 {}

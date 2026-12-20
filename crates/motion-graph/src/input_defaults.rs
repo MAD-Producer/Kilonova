@@ -246,6 +246,10 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("decay", InputValue::Float(0.72));
             add("strength", InputValue::Float(1.));
         }
+        NodeOp::InstanceBounds => {
+            add("gap", InputValue::Float(0.));
+            add("strength", InputValue::Float(1.));
+        }
         NodeOp::InstanceCollision => {
             add("radius", InputValue::Float(24.));
             add("strength", InputValue::Float(1.));
