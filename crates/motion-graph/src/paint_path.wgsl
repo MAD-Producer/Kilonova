@@ -1,3 +1,20 @@
+fn ng_live_weight(p:vec2<f32>,row:i32,radius:f32)->f32{
+    let count=i32(round(ng_axis(1024,row)*256.0));
+    var a=vec2<f32>(ng_axis(0,row),ng_axis(0,row+1))*fx.size.xy;
+    var dist=1.0e30;
+    for(var j=1;j<=256;j=j+1){
+        if j>count {break;}
+        let b=vec2<f32>(ng_axis(j,row),ng_axis(j,row+1))*fx.size.xy;
+        let v=b-a;
+        let delta=p-a-v*clamp(dot(p-a,v)/max(dot(v,v),1.0e-8),0.0,1.0);
+        dist=min(dist,dot(delta,delta));
+        a=b;
+    }
+    return 1.0-smoothstep(0.0,max(radius,0.00001),sqrt(dist));
+}
+fn ng_path_length(i:i32,row:i32)->f32{
+    return round(ng_axis(i,row)*4096.0)*256.0+ng_axis(i,row+1)*32.0;
+}
 fn ng_path_rand(x:f32)->f32{
     let a=fract(x*0.1031);
     return fract((a+33.33)*a*(a+7.17))*2.0-1.0;
@@ -47,6 +64,7 @@ fn ng_sample_path(row:i32,extent:vec2<f32>,progress:f32,warp:vec4<f32>)->vec4<f3
 }
 fn ng_along_path(base:ng_instance,idx:f32,row:i32,extent:vec2<f32>,warp:vec4<f32>,offset:f32,speed:f32,delay:f32,follow:bool,cycle:bool,clock:vec4<f32>)->ng_instance{
     var item=base;
+    if ng_axis(1024,row)<0.001 {item.opacity=0.0;return item;}
     let step_count=select(max(base.count-1.0,1.0),base.count,cycle);
     let travel=speed*clock.x;
     let stagger=idx*delay*speed/max(clock.z,0.0001);

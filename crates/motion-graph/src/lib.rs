@@ -14,6 +14,7 @@ mod input_defaults;
 mod ports;
 mod runtime_data;
 mod spline;
+pub use spline::bind_path;
 mod timeline;
 pub use timeline::{TimelineChannel, TimelineInterpolation, TimelineKey, TimelineUnit, TimelineValue, MAX_TIMELINE_CHANNELS, MAX_TIMELINE_KEYS};
 pub mod text;

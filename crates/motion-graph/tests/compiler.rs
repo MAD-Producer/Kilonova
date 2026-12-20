@@ -463,6 +463,11 @@ fn sample_deformed_path_and_select_shapes() {
     ]);
     let run=|g:&GraphDocument|compile(g,&CompileOptions::default());
     assert_eq!(run(&graph).unwrap().report.package_resource_textures,1);
+    let mut live=graph.clone();
+    live.nodes[0].operation=NodeOp::PathInput {slot:"a".into()};
+    live.nodes[0].input_defaults=authoring_input_defaults(&live.nodes[0].operation);
+    live.connections[0]=Connection::new("line","path","warp","path");
+    assert_eq!(run(&live).unwrap().report.package_resource_textures,1);
     graph.connections[2]=Connection::new("marker","shape","sample","path");
     assert!(run(&graph).is_err());
     graph.connections[2]=Connection::new("line","shape","sample","path");
