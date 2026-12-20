@@ -129,15 +129,15 @@ fn ng_instance_eval(idx:u32)->ng_instance{{
     let amount=clamp({strength},0.0,1.0);
     if amount==0.0 {{return pose;}}
     var push=vec2<f32>(0.0);
-    for(var i=0u;i<256u;i=i+1u){{
-        if f32(i)>=pose.count {{break;}}
-        if i==idx {{continue;}}
-        let other=ng_neighbor_box(i);
+    for(var ng_other=0u;ng_other<256u;ng_other=ng_other+1u){{
+        if f32(ng_other)>=pose.count {{break;}}
+        if ng_other==idx {{continue;}}
+        let other=ng_neighbor_box(ng_other);
         if other.z<=0.0 {{continue;}}
         let diff=own.xy-other.xy;
         let overlap=own.zw+other.zw+vec2<f32>(margin)-abs(diff);
         if any(overlap<=vec2<f32>(0.0)) {{continue;}}
-        let direction=select(sign(diff),vec2<f32>(select(-1.0,1.0,idx>i)),abs(diff)<vec2<f32>(0.00001));
+        let direction=select(sign(diff),vec2<f32>(select(-1.0,1.0,idx>ng_other)),abs(diff)<vec2<f32>(0.00001));
         push+=direction*select(vec2<f32>(0.0,overlap.y),vec2<f32>(overlap.x,0.0),overlap.x<overlap.y);
     }}
     pose.center+=0.5*amount*push;
