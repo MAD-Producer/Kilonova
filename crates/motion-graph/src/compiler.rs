@@ -458,6 +458,9 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
         NodeOp::InstanceFieldPreview => {
             (vec![("field", ValueType::Field), ("grid", ValueType::Vec2)], vec![("color", ValueType::Color)])
         }
+        NodeOp::InstanceAlongPath => (vec![("shape",ValueType::Shape),("path",ValueType::Shape),
+            ("copies",ValueType::Float),("offset",ValueType::Float),("speed",ValueType::Float),
+            ("delay",ValueType::Float),("align",ValueType::Bool),("cycle",ValueType::Bool)],vec![("instances",ValueType::Instances)]),
         NodeOp::InstanceSpline { knots, aspect, .. } => {
             crate::spline::validate(&node.id, knots, *aspect)?;
             (vec![("shape", ValueType::Shape), ("copies", ValueType::Float), ("offset", ValueType::Float),
@@ -1280,7 +1283,7 @@ fn compile_plan(
     for id in &emission {
         let node = nodes[id.as_str()];
         let mut dependent = !scoped.is_empty() && document.connections.iter().any(|e| e.to.node == *id && scoped.contains(&e.from.node));
-        if matches!(node.operation,NodeOp::PathSample | NodeOp::PathDeform { .. }) {
+        if matches!(node.operation,NodeOp::PathSample | NodeOp::PathDeform { .. } | NodeOp::InstanceAlongPath) {
             let path=&builder.incoming[&PortRef::new(id,"path")].node;
             let deform=matches!(node.operation,NodeOp::PathDeform { .. });
             if matches!(nodes[path.as_str()].operation,NodeOp::PathShape { .. }) {
@@ -1354,6 +1357,14 @@ fn compile_plan(
             }
             let current = if native_text {
                 format!("ng_text_at({base},ng_shift,ng_info)")
+            } else if matches!(nodes[source].operation,NodeOp::InstanceAlongPath) {
+                let (path,warp)=builder.path_source(&builder.incoming[&PortRef::new(source,"path")].node);
+                let row=builder.path_rows[&path];
+                let size=builder.input(&path,"half_size").expr;
+                let [offset,speed,delay,align,cycle]=["offset","speed","delay","align","cycle"].map(|p|builder.input(source,p).expr);
+                let closed=matches!(nodes[path.as_str()].operation,NodeOp::PathShape {closed:true,..});
+                builder.samples+=24;
+                format!("ng_along_path({base},f32(ng_i),{row},abs({size}),{warp},{offset},{speed},{delay},{align},{closed} || {cycle})")
             } else if let NodeOp::InstanceSpline { closed, .. } = &nodes[source].operation {
                 let row = rows.entry(source.to_owned()).or_insert_with(|| {
                     splines.push(&nodes[source].operation);
@@ -1438,7 +1449,7 @@ fn compile_plan(
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"local coordinates cannot drive the transform that defines them"));
             }
             if uses_local || matches!(node.operation,NodeOp::InstanceLocal) { local.insert(id.clone()); }
-            if matches!(node.operation,NodeOp::InstanceGrid | NodeOp::InstancePath | NodeOp::InstanceSpline { .. } | NodeOp::InstanceRing | NodeOp::ColorOutput) || target.is_some_and(|t| t.node == *id) {
+            if matches!(node.operation,NodeOp::InstanceGrid | NodeOp::InstancePath | NodeOp::InstanceAlongPath | NodeOp::InstanceSpline { .. } | NodeOp::InstanceRing | NodeOp::ColorOutput) || target.is_some_and(|t| t.node == *id) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"instance context requires an effector followed by an instance renderer"));
             }
             scoped.insert(id.clone());
@@ -2655,7 +2666,7 @@ impl<'a> Builder<'a> {
                 self.put(node,"uv",ValueType::Vec2,"ng_uv".into(),None,false);
             }
             InstanceImage | InstanceSurface => self.put(node,"shape",ValueType::Shape,format!("ng_shape({},0.0,vec4<f32>(1.0))",input("half_size").expr),None,false),
-            InstancePath | InstanceSpline { .. } => self.put(node,"instances",ValueType::Instances,format!("ng_instance({},vec2<f32>(0.0),vec2<f32>(0.0),0.0,clamp(round({}),1.0,256.0),0.0,vec2<f32>(1.0))",input("shape").expr,input("copies").expr),None,false),
+            InstancePath | InstanceAlongPath | InstanceSpline { .. } => self.put(node,"instances",ValueType::Instances,format!("ng_instance({},vec2<f32>(0.0),vec2<f32>(0.0),0.0,clamp(round({}),1.0,256.0),0.0,vec2<f32>(1.0))",input("shape").expr,input("copies").expr),None,false),
             InstanceGrid | InstanceRing => {
                 let shape=input("shape").expr;
                 let center=input("center").expr;

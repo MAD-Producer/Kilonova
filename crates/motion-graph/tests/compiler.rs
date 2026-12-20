@@ -311,6 +311,41 @@ fn spline_resources_survive_serialization_and_reject_bad_paths() {
 }
 
 #[test]
+fn distribute_on_shared_path_without_recursive_context() {
+    let mut graph=graph_for(NodeOp::Time);
+    graph.format_version=2;
+    graph.nodes.clear();
+    graph.public_parameters.clear();
+    graph.connections.clear();
+    for (id,op) in [
+        ("path",NodeOp::PathShape{knots:vec![[[0.0,0.5];3],[[1.0,0.5];3]],closed:false,uniform:true,aspect:1.0,cap:"round".into(),join:"round".into()}),
+        ("bend",NodeOp::PathDeform{mode:"wave".into()}),
+        ("marker",NodeOp::InstanceShape),("copies",NodeOp::InstanceAlongPath),
+        ("ctx",NodeOp::InstanceContext),("render",NodeOp::InstanceRender),("out",NodeOp::ColorOutput),
+    ] {
+        let mut node=Node::new(id,op);
+        node.input_defaults=authoring_input_defaults(&node.operation);
+        graph.nodes.push(node);
+    }
+    graph.connections.extend([
+        Connection::new("path","shape","bend","path"),
+        Connection::new("bend","shape","copies","path"),
+        Connection::new("marker","shape","copies","shape"),
+        Connection::new("copies","instances","render","instances"),
+        Connection::new("render","color","out","color"),
+    ]);
+    let run=|g:&GraphDocument|compile(g,&CompileOptions::default());
+    assert_eq!(run(&graph).unwrap().report.package_resource_textures,1);
+    graph=GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
+    graph.connections[1]=Connection::new("marker","shape","copies","path");
+    assert!(run(&graph).is_err());
+    graph.connections[1]=Connection::new("path","shape","copies","path");
+    assert!(run(&graph).is_ok());
+    graph.connections.push(Connection::new("ctx","index","copies","speed"));
+    assert!(run(&graph).is_err());
+}
+
+#[test]
 fn sample_deformed_path_and_select_shapes() {
     let mut graph=graph_for(NodeOp::Time);
     graph.format_version=2;
