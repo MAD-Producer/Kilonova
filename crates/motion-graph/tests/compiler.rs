@@ -587,7 +587,13 @@ fn instance_fields_compile_in_the_renderers_scope() {
         let mut graph = GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
         for alpha in [AlphaMode::Straight, AlphaMode::Premultiplied] {
             graph.alpha_mode = alpha;
-            compile(&graph, &CompileOptions::default()).unwrap();
+            let prepared = compile(&graph, &CompileOptions::default()).unwrap();
+            let shader = motion_effects::shader::compile(&prepared.source, "graph_fx").unwrap();
+            assert!(shader.instance_program().is_some());
+            let mut limits = CompileOptions::default();
+            limits.max_shader_bytes = prepared.source.len() - 1;
+            let portable = compile(&graph, &limits).unwrap();
+            assert!(!portable.source.contains("ng_instance_fetch"));
         }
         let mut legacy=graph.clone();
         let old=legacy.nodes.iter_mut().find(|n|n.id=="transform").unwrap();

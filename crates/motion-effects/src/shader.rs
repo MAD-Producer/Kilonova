@@ -16,6 +16,44 @@ use std::collections::BTreeMap;
 mod legacy_select;
 
 pub const UNIFORM_BYTES: usize = 7 * 16 + 32 * 16;
+pub const INSTANCE_FETCH: &str = "fn ng_instance_fetch(i:u32)->ng_instance{return ng_instance_eval(i);}";
+pub const INSTANCE_TABLE_BYTES: u64 = 96 * 256;
+pub const INSTANCE_WORKGROUPS: u32 = 4;
+
+impl CompiledShader {
+    pub fn instance_program(&self) -> Option<String> {
+        if self.sprite || !self.wgsl.contains(INSTANCE_FETCH) {
+            return None;
+        }
+        let program = self.wgsl.replacen(INSTANCE_FETCH, r#"
+@group(3) @binding(0) var<storage,read> ng_table:array<ng_instance,256>;
+@group(3) @binding(1) var<storage,read_write> ng_output_table:array<ng_instance,256>;
+fn ng_instance_fetch(i:u32)->ng_instance {return ng_table[i];}
+@compute @workgroup_size(64)
+fn ng_prepare(@builtin(global_invocation_id) id:vec3<u32>) {
+    ng_output_table[id.x]=ng_instance_eval(id.x);
+}
+"#, 1);
+        let module = naga::front::wgsl::parse_str(&program).ok()?;
+        let info = Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).ok()?;
+        let prepare = module.entry_points.iter().position(|e| e.stage == ShaderStage::Compute && e.name == "ng_prepare")?;
+        let fragment = module.entry_points.iter().position(|e| e.stage == ShaderStage::Fragment && e.name == "sdk_fragment")?;
+        let mut used = [false; 2];
+        for (handle, var) in module.global_variables.iter() {
+            let Some(binding) = &var.binding else { continue };
+            if binding.group != 3 { continue; }
+            let naga::TypeInner::Array { stride: 96, .. } = module.types[var.ty].inner else { return None };
+            let read = !info.get_entry_point(fragment)[handle].is_empty();
+            let write = !info.get_entry_point(prepare)[handle].is_empty();
+            match binding.binding {
+                0 if read && !write => used[0] = true,
+                1 if write && !read => used[1] = true,
+                _ => return None,
+            }
+        }
+        (used == [true, true]).then_some(program)
+    }
+}
 /// Numeric LUT reads use explicit interpolation, independent of F32 filtering.
 pub const CURVE_LUT_ABI_VERSION: u32 = 2;
 /// Shared exact binary16 quantizer, also used at removed pointwise stores.

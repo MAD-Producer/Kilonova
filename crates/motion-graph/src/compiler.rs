@@ -1283,6 +1283,7 @@ fn compile_plan(
     let mut local = BTreeSet::new();
     let mut scoped_paths = BTreeSet::new();
     let mut dense_paths = BTreeSet::new();
+    let mut instance_kernel = None;
     let mut expanded = 0;
     for id in &emission {
         let node = nodes[id.as_str()];
@@ -1353,6 +1354,7 @@ fn compile_plan(
                 }
             }
             let (shape,info,alphabet_len,limit,current)=builder.placement(&nodes,source);
+            let globals_end = builder.code.len();
             let chain=crate::compiler_order::instance_order(document,id);
             let acc=format!("ng_acc{}",builder.values);
             let fallback=if info.is_empty() {"        let ng_info=vec4<f32>(0.0);\n"} else {""};
@@ -1365,6 +1367,7 @@ fn compile_plan(
                 }
                 builder.code.push_str(&format!("    var {acc}=vec4<f32>(0.0);\n    for(var ng_cursor=0u;ng_cursor<256u;ng_cursor=ng_cursor+1u){{\n        if f32(ng_cursor)>={limit} {{break;}}\n        let ng_index_source=ng_cursor;\n"));
             }
+            let setup_start = builder.code.len();
             let mut goals=BTreeMap::new();
             for name in chain.iter().filter(|n|matches!(nodes[n.as_str()].operation,NodeOp::InstanceMorph)){
                 let target=&nodes[builder.incoming[&PortRef::new(name,"target")].node.as_str()].id;
@@ -1392,6 +1395,7 @@ fn compile_plan(
                 }else{builder.emit(nodes[name.as_str()])?;}
             }
             let item = builder.input(id, "instances").expr;
+            let setup_end = builder.code.len();
             if reading {
                 builder.code.push_str(&format!("        {acc}={item};\n    }}\n"));
                 builder.symbols=original;
@@ -1462,6 +1466,28 @@ fn compile_plan(
             };
             let item=if info.is_empty(){item.as_str()}else{"ng_letter"};
             builder.code.push_str(&format!("        {acc}=ng_draw({item},p,{acc},{material});\n    }}\n"));
+            }
+            if !editable && target.is_none() && instance_kernel.is_none() && cache.is_none() {
+                let globals = &builder.code[..globals_end];
+                let setup = &builder.code[setup_start..setup_end];
+                let draw = &builder.code[setup_end..];
+                let identifiers = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+                let pixel_dependent = globals.split(identifiers).chain(setup.split(identifiers))
+                    .any(|s| matches!(s, "p" | "dpdx" | "dpdy" | "fwidth" | "discard" | "textureSample"));
+                let draw_inputs: BTreeSet<_> = draw.split(identifiers).collect();
+                let shared = setup.lines().filter_map(|line| line.trim().strip_prefix("let "))
+                    .filter_map(|decl| decl.split(identifiers).next())
+                    .any(|name| name != item && !matches!(name, "ng_i" | "ng_char" | "ng_em" | "ng_alphabet")
+                        && draw_inputs.contains(name));
+                if !pixel_dependent && !shared && !globals.contains('{') && !globals.contains("var ") {
+                    let kernel = format!("fn ng_instance_eval(ng_index_source:u32)->ng_instance{{\n{globals}    if f32(ng_index_source)>={limit} {{return ng_instance();}}\n{setup}    return {item};\n}}\n{}\n", shader::INSTANCE_FETCH);
+                    let mut fetch = "        let ng_i=ng_index_source;\n".to_owned();
+                    if !info.is_empty() {
+                        fetch.push_str(&format!("{info}        let ng_alphabet={alphabet_len}.0;\n"));
+                    }
+                    fetch.push_str(&format!("        let {item}=ng_instance_fetch(ng_index_source);\n"));
+                    instance_kernel = Some((setup_start..setup_end, kernel, fetch));
+                }
             }
             builder.symbols = original;
             builder.cache = outer;
@@ -1826,7 +1852,19 @@ fn ng_meta_{id}(i:i32,row:i32)->vec2<f32>{{
     }
     manifest.effects[0].resources = resources.keys().cloned().collect();
     manifest.validate().map_err(|cause| Error::effect(ErrorCode::Manifest, "", cause))?;
-    let source=format!("// Motion Studio .msgraph format 1; SDK 6 single-pass image target.\n{}\nfn graph_fx(p:vec2<f32>)->vec4<f32>{{\n{}    return {};\n}}\n",support,builder.code,output);
+    let emit_source = |kernel: &str, code: &str| format!("// Motion Studio .msgraph format 1; SDK 6 single-pass image target.\n{support}{kernel}\nfn graph_fx(p:vec2<f32>)->vec4<f32>{{\n{code}    return {output};\n}}\n");
+    let variant = instance_kernel.and_then(|(range, kernel, fetch)| {
+        let mut code = builder.code.clone();
+        code.replace_range(range, &fetch);
+        let source = emit_source(&kernel, &code);
+        if source.len() > options.max_shader_bytes { return None; }
+        let shader = shader::compile(&source, "graph_fx").ok()?;
+        (shader.loop_work <= options.max_loop_work).then_some((source, shader))
+    });
+    let (source, prepared) = match variant {
+        Some((source, shader)) => (source, Some(shader)),
+        None => (emit_source("", &builder.code), None),
+    };
     if source.len() > options.max_shader_bytes {
         return Err(Error::invalid(
             ErrorCode::Budget,
@@ -1838,7 +1876,7 @@ fn ng_meta_{id}(i:i32,row:i32)->vec2<f32>{{
     let (shader, portable_compilations, compiler_cache_code_bytes) = match cache {
         Some(cache) => cache.shader(&source)?,
         None => (
-            shader::compile(&source, "graph_fx")
+            prepared.map_or_else(|| shader::compile(&source, "graph_fx"), Ok)
                 .map_err(|cause| Error::effect(ErrorCode::Shader, "", cause))?,
             1,
             0,
