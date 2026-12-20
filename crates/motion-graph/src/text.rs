@@ -29,10 +29,17 @@ pub fn token_ranges(line:&str,unit:&str)->Vec<std::ops::Range<usize>>{
 }
 
 pub fn instance_count(text:&str,unit:&str,alphabet:&str)->Option<usize>{
-    if !matches!(unit,"character"|"word"|"line") || text.chars().count()>MAX_CHARS ||
+    let limit=if unit=="line" {4096} else {MAX_CHARS};
+    if !matches!(unit,"character"|"word"|"line") || text.chars().count()>limit ||
         text.chars().any(|c|c!='\n'&&c.is_control()) || alphabet.chars().any(char::is_control) ||
         !(1..=128).contains(&alphabet.chars().count()) {return None;}
-    Some(text.split('\n').map(|line|token_ranges(line,unit).len()).sum())
+    let mut count=0;
+    for line in text.split('\n'){
+        if line.chars().count()>MAX_CHARS {return None;}
+        count+=token_ranges(line,unit).len();
+        if count>MAX_CHARS {return None;}
+    }
+    Some(count)
 }
 
 pub(crate) fn validate(node: &Node, atlas: &GraphImage) -> Result<()> {

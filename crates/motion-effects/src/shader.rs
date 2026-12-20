@@ -171,7 +171,9 @@ fn portable_source(source: &str) -> Result<u64> {
     )?;
     let loops = regex::Regex::new(r"\bfor\s*\(([^)]*)\)").unwrap();
     let bounds=regex::Regex::new(r"^\s*var\s+(?P<counter>[a-zA-Z_][a-zA-Z0-9_]*)(?:\s*:\s*(?P<type>i32|u32))?\s*=\s*(?P<start>-?\d+)(?P<suffix>[iu])?\s*;\s*(?P<test>[a-zA-Z_][a-zA-Z0-9_]*)\s*(?P<comparison><|<=)\s*(?P<end>-?\d+)[iu]?\s*;\s*(?P<lhs>[a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?P<rhs>[a-zA-Z_][a-zA-Z0-9_]*)\s*\+\s*1[iu]?\s*$").unwrap();
-    let mut work = 1u64;
+    let mut scopes = vec![0usize];
+    let mut siblings = std::collections::BTreeMap::<usize, u64>::new();
+    let mut cursor = 0;
     let body = loops.replace_all(&text, "");
     for lp in loops.captures_iter(&text) {
         let b = bounds.captures(&lp[1]).ok_or_else(|| {
@@ -202,7 +204,21 @@ fn portable_source(source: &str) -> Result<u64> {
             |ty| ty.as_str() == "u32",
         );
         let count = loop_iterations(start, end, &b["comparison"] == "<=", unsigned)?;
-        work = work.saturating_mul(count.max(1));
+        let header = lp.get(0).unwrap();
+        for (offset, byte) in text.as_bytes()[cursor..header.start()].iter().enumerate() {
+            match byte {
+                b'{' => scopes.push(cursor + offset + 1),
+                b'}' if scopes.len() > 1 => { scopes.pop(); }
+                _ => {}
+            }
+        }
+        cursor = header.end();
+        let work = siblings.entry(*scopes.last().unwrap()).or_default();
+        *work = work.saturating_add(count.max(1));
+    }
+    let mut work = 1u64;
+    for subtotal in siblings.into_values() {
+        work = work.saturating_mul(subtotal);
         ensure(work <= 65536, "shader static loop work exceeds limit")?;
     }
     Ok(work)
@@ -449,6 +465,15 @@ mod loop_bounds_tests {
                 if valid { assert_eq!(result.unwrap(), (count as u64).max(1)); }
             } } }
         }
+    }
+
+    #[test]
+    fn sibling_loops_add_but_distinct_scopes_still_multiply() {
+        let pass = "for(var i=0u;i<256u;i=i+1u){}";
+        assert_eq!(portable_source(&format!("fn render(){{{pass}{pass}{pass}}}")).unwrap(), 768);
+        assert_eq!(portable_source(&format!("fn a(){{{pass}}} fn b(){{{pass}}}")).unwrap(), 65536);
+        assert!(portable_source(&format!("for(var j=0;j<129;j=j+1){{{pass}{pass}}}")).is_err());
+        assert!(portable_source(&"for(var i=0;i<1024;i=i+1){}".repeat(65)).is_err());
     }
 
     #[test]

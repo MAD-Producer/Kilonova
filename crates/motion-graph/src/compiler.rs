@@ -1356,6 +1356,7 @@ fn compile_plan(
                     "vec4<f32>(1.0,1.0,1.0,1.0-smoothstep(-0.55,0.55,ng_dist))".into()
                 }
                 NodeOp::InstanceSurface | NodeOp::InstanceImage => {
+                    builder.code.push_str(&format!("        if ng_outside({item},p) {{continue;}}\n"));
                     builder.code.push_str(&format!("        let ng_local=ng_local_point({item},p);\n        let ng_uv=ng_local/(2.0*max(abs({item}.shape.extent),vec2<f32>(0.00001)))+vec2<f32>(0.5);\n"));
                     for name in chain.iter().filter(|name| local.contains(*name)) {
                         builder.emit(nodes[name.as_str()])?;
@@ -1454,13 +1455,16 @@ fn ng_local_point(item:ng_instance,p:vec2<f32>)->vec2<f32>{
     let s=sin(item.angle);
     return vec2<f32>(c*v.x+s*v.y,c*v.y-s*v.x)*sign(item.scale)/max(abs(item.scale),vec2<f32>(0.00001));
 }
-fn ng_draw(item:ng_instance,p:vec2<f32>,dst:vec4<f32>,material:vec4<f32>)->vec4<f32>{
+fn ng_outside(item:ng_instance,p:vec2<f32>)->bool{
     let size=abs(item.scale);
-    if min(size.x,size.y)<0.00001 {return dst;}
     let v=p-item.center;
+    let bounds=abs(item.shape.extent)*size;
+    return min(size.x,size.y)<0.00001 || dot(v,v)>dot(bounds,bounds)+2.0*length(bounds)+1.0;
+}
+fn ng_draw(item:ng_instance,p:vec2<f32>,dst:vec4<f32>,material:vec4<f32>)->vec4<f32>{
+    if ng_outside(item,p) {return dst;}
+    let size=abs(item.scale);
     let extent=abs(item.shape.extent);
-    let bounds=extent*size;
-    if dot(v,v)>dot(bounds,bounds)+2.0*length(bounds)+1.0 {return dst;}
     let q=ng_local_point(item,p);
     let d=ng_rounded_rect(q,extent,item.shape.radius)*min(size.x,size.y);
     let col=item.shape.color*material;
