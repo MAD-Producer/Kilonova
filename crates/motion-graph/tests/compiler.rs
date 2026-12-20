@@ -670,6 +670,32 @@ fn instance_fields_compile_in_the_renderers_scope() {
 }
 
 #[test]
+fn filter_modes_compile_and_respect_budgets() {
+    for (op,taps) in [
+        (NodeOp::Blur{mode:"gaussian".into()},169),
+        (NodeOp::Blur{mode:"directional".into()},33),
+        (NodeOp::Blur{mode:"radial".into()},33),
+        (NodeOp::Convolution{mode:"sharpen".into()},5),
+        (NodeOp::Convolution{mode:"sobel".into()},9),
+        (NodeOp::Convolution{mode:"custom".into()},9),
+        (NodeOp::Morphology{mode:"dilate".into()},225),
+        (NodeOp::Morphology{mode:"erode".into()},225),
+    ] {
+        let graph=graph_for(op);
+        let mut options=CompileOptions::default();
+        let result=compile(&graph,&options).unwrap();
+        assert_eq!(result.report.graph_sample_sites,taps);
+        options.max_samples_per_fragment=taps;
+        assert!(compile(&graph,&options).is_err());
+    }
+    for factor in ["2","4"] {
+        let graph=graph_for(NodeOp::Downsample{factor:factor.into()});
+        let result=compile(&graph,&CompileOptions::default()).unwrap();
+        assert_eq!(motion_graph::image_pass_divisor(result.source.as_bytes()).to_string(),factor);
+    }
+}
+
+#[test]
 fn image_stages_roundtrip_and_enforce_sampling_limits() {
     let opts=CompileOptions::default();
     for (op,n) in [

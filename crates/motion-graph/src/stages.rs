@@ -2,7 +2,7 @@ use super::*;
 use motion_effects::{execution_template::ExecutionTemplate, MAX_PASSES};
 
 pub(super) fn boundary(op: &NodeOp) -> bool {
-    matches!(op, NodeOp::ImagePass | NodeOp::ImageFeedback { .. })
+    matches!(op, NodeOp::ImagePass | NodeOp::Downsample { .. } | NodeOp::ImageFeedback { .. })
 }
 
 pub(super) fn settings(

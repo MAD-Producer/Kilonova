@@ -21,6 +21,7 @@ pub mod scalar_presets;
 pub mod plugin_project;
 pub use blend::ColorBlendMode;
 pub use compiler::{
+    image_pass_divisor,
     compile, compile_editable, compile_preview, compile_preview_editable, node_ports, validate,
     CompileOptions, CompileReport, CompiledGraph, NodePorts, ValidationReport,
 };

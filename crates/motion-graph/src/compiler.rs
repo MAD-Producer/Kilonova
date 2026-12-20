@@ -753,6 +753,22 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
             vec![("coverage", ValueType::Float)],
         ),
         NodeOp::ImagePass => (vec![("color", ValueType::Color)], vec![("image", ValueType::Image)]),
+        NodeOp::Downsample { factor } => {
+            filters::check(node,"factor",factor,&["2","4"])?;
+            (vec![("color",ValueType::Color)],vec![("image",ValueType::Image)])
+        }
+        NodeOp::Blur { mode } => {
+            filters::check(node,"mode",mode,&["gaussian","directional","radial"])?;
+            (vec![("image",ValueType::Image),("radius",ValueType::Float),("angle",ValueType::Float),("center",ValueType::Vec2)],vec![("color",ValueType::Color)])
+        }
+        NodeOp::Morphology { mode } => {
+            filters::check(node,"mode",mode,&["dilate","erode"])?;
+            (vec![("image",ValueType::Image),("radius",ValueType::Float)],vec![("color",ValueType::Color)])
+        }
+        NodeOp::Convolution { mode } => {
+            filters::check(node,"mode",mode,&["sharpen","sobel","custom"])?;
+            (vec![("image",ValueType::Image),("step_px",ValueType::Float),("top",ValueType::Vec3),("middle",ValueType::Vec3),("bottom",ValueType::Vec3),("divisor",ValueType::Float),("bias",ValueType::Float)],vec![("color",ValueType::Color)])
+        }
         NodeOp::ImageFeedback { count, interval, mode } => {
             stages::settings(&node.id,count,interval,mode)?;
             (vec![("current",ValueType::Color),("decay",ValueType::Float),("shift",ValueType::Vec2),("zoom",ValueType::Float)],vec![("color",ValueType::Color)])
@@ -1272,6 +1288,16 @@ pub(crate) fn compile_preview_mode(
 mod collision;
 #[path = "stages.rs"]
 mod stages;
+#[path = "filters.rs"]
+mod filters;
+const HALF_PASS: &str = "const ng_render_divisor:u32=2u;\n";
+const QUARTER_PASS: &str = "const ng_render_divisor:u32=4u;\n";
+
+pub fn image_pass_divisor(source: &[u8]) -> u32 {
+    if source.starts_with(HALF_PASS.as_bytes()) { 2 }
+    else if source.starts_with(QUARTER_PASS.as_bytes()) { 4 }
+    else { 1 }
+}
 
 fn compile_plan(
     document: &GraphDocument,
@@ -1959,12 +1985,19 @@ fn ng_meta_{id}(i:i32,row:i32)->vec2<f32>{{
         resources.insert(image.resource_path(), image.shared_png());
     }
     manifest.effects[0].resources = resources.keys().cloned().collect();
+    support.push_str(&builder.filter_helpers);
     if let Some((_, kernel)) = dynamics_kernel { support.push_str(&kernel); }
     manifest.validate().map_err(|cause| Error::effect(ErrorCode::Manifest, "", cause))?;
     let emit_source = |kernel: &str, code: &str| {
         let source = format!("{support}{kernel}\nfn graph_fx(p:vec2<f32>)->vec4<f32>{{\n{code}    return {output};\n}}\n");
         match stage {
-            Some(s) => s.source(source),
+            Some(s) => match &nodes[s.root].operation {
+                NodeOp::Downsample { factor } if s.cut => {
+                    let prefix = if factor == "2" { HALF_PASS } else { QUARTER_PASS };
+                    format!("{prefix}{source}")
+                }
+                _ => s.source(source),
+            },
             None => format!("// Motion Studio .msgraph format 1; SDK 6 single-pass image target.\n{source}"),
         }
     };
@@ -2174,6 +2207,7 @@ struct Symbol {
     image: Option<ImageHandle>,
 }
 struct Builder<'a> {
+    filter_helpers: String,
     path_rows: BTreeMap<String,usize>,
     document: &'a GraphDocument,
     slots: &'a BTreeMap<String, usize>,
@@ -2205,6 +2239,7 @@ impl<'a> Builder<'a> {
             reused: 0,
             folded: 0,
             samples: 0,
+            filter_helpers: String::new(),
             data: editable.then(|| {
                 std::cell::RefCell::new(crate::runtime_data::NumericData::new(
                     document.public_parameters.len(),
@@ -2572,7 +2607,10 @@ impl<'a> Builder<'a> {
                         input("scale").expr, input("pivot").expr), None, false);
             }
             ImageFeedback { .. } => self.put(node,"color",ValueType::Color,"sample_input(p)".into(),None,true),
-            ImagePass => {
+            Blur { mode } | Convolution { mode } | Morphology { mode } => {
+                filters::emit(self,node,mode);
+            }
+            ImagePass | Downsample { .. } => {
                 self.symbols.insert(PortRef::new(&node.id,"image"),Symbol{expr:String::new(),constant:None,image:Some(ImageHandle::Host(ImageSource::Input))});
             }
             Image { source } => {

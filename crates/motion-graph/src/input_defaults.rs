@@ -209,6 +209,20 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
         }
         NodeOp::InstanceRead => add("index", InputValue::Float(0.)),
         NodeOp::InstanceMorph => add("progress", InputValue::Float(0.5)),
+        NodeOp::Blur { .. } => {
+            add("radius", InputValue::Float(5.));
+            add("angle", InputValue::Float(0.));
+            add("center", InputValue::Vec2([0.5,0.5]));
+        }
+        NodeOp::Morphology { .. } => add("radius", InputValue::Float(3.)),
+        NodeOp::Convolution { .. } => {
+            add("step_px", InputValue::Float(1.));
+            add("top", InputValue::Vec3([1.,2.,1.]));
+            add("middle", InputValue::Vec3([2.,4.,2.]));
+            add("bottom", InputValue::Vec3([1.,2.,1.]));
+            add("divisor", InputValue::Float(0.));
+            add("bias", InputValue::Float(0.));
+        }
         NodeOp::ImageFeedback { .. } => {
             add("decay", InputValue::Float(0.78));
             add("shift", InputValue::Vec2([0.,0.]));
