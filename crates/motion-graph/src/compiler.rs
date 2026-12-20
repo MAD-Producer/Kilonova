@@ -417,6 +417,37 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
         NodeOp::InstanceLocal => (vec![], vec![("position", ValueType::Vec2), ("uv", ValueType::Vec2)]),
         NodeOp::InstanceSurface => (vec![("color", ValueType::Color), ("half_size", ValueType::Vec2)], vec![("shape", ValueType::Shape)]),
         NodeOp::InstanceImage => (vec![("image", ValueType::Image), ("half_size", ValueType::Vec2)], vec![("shape", ValueType::Shape)]),
+        NodeOp::InstanceLinear => {
+            (vec![("start", ValueType::Vec2), ("end", ValueType::Vec2)], vec![("field", ValueType::Field), ("weight", ValueType::Float)])
+        }
+        NodeOp::InstanceNoise => {
+            (vec![("scale", ValueType::Float), ("speed", ValueType::Float), ("seed", ValueType::Float)], vec![("field", ValueType::Field), ("weight", ValueType::Float)])
+        }
+        NodeOp::InstanceRandom => {
+            (vec![("seed", ValueType::Float)], vec![("field", ValueType::Field), ("weight", ValueType::Float)])
+        }
+        NodeOp::InstanceLayer { mode } => {
+            if !matches!(mode.as_str(), "luma" | "alpha") { return Err(Error::invalid(ErrorCode::TypeMismatch,Some(&node.id),None,"unknown field mode")); }
+            (vec![("image", ValueType::Image)], vec![("field", ValueType::Field), ("weight", ValueType::Float)])
+        }
+        NodeOp::InstancePathField { knots, aspect, .. } => {
+            crate::spline::validate(&node.id, knots, *aspect)?;
+            (vec![("radius", ValueType::Float)], vec![("field", ValueType::Field), ("weight", ValueType::Float)])
+        }
+        NodeOp::InstanceSdf => {
+            (vec![("distance", ValueType::DistancePixels), ("feather", ValueType::Float)], vec![("field", ValueType::Field), ("weight", ValueType::Float)])
+        }
+        NodeOp::InstanceFieldMix { mode } => {
+            if !matches!(mode.as_str(), "add" | "multiply" | "max" | "min" | "subtract") { return Err(Error::invalid(ErrorCode::TypeMismatch,Some(&node.id),None,"unknown field mode")); }
+            (vec![("a", ValueType::Field), ("b", ValueType::Field)], vec![("field", ValueType::Field), ("weight", ValueType::Float)])
+        }
+        NodeOp::InstanceRemap { mode } => {
+            if !matches!(mode.as_str(), "linear" | "smooth" | "in" | "out") { return Err(Error::invalid(ErrorCode::TypeMismatch,Some(&node.id),None,"unknown field mode")); }
+            (vec![("field", ValueType::Field), ("low", ValueType::Float), ("high", ValueType::Float), ("out_low", ValueType::Float), ("out_high", ValueType::Float)], vec![("field", ValueType::Field), ("weight", ValueType::Float)])
+        }
+        NodeOp::InstanceFieldPreview => {
+            (vec![("field", ValueType::Field), ("grid", ValueType::Vec2)], vec![("color", ValueType::Color)])
+        }
         NodeOp::InstanceSpline { knots, aspect, .. } => {
             crate::spline::validate(&node.id, knots, *aspect)?;
             (vec![("shape", ValueType::Shape), ("copies", ValueType::Float), ("offset", ValueType::Float),
@@ -1175,6 +1206,12 @@ fn compile_plan(
     let mut scoped = BTreeSet::new();
     let mut splines = Vec::new();
     let mut rows = BTreeMap::new();
+    for id in &emission {
+        if matches!(nodes[id.as_str()].operation, NodeOp::InstancePathField { .. }) {
+            builder.path_rows.insert(id.clone(),splines.len()*2);
+            splines.push(&nodes[id.as_str()].operation);
+        }
+    }
     let mut local = BTreeSet::new();
     let mut expanded = 0;
     for id in &emission {
@@ -1186,6 +1223,25 @@ fn compile_plan(
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"surface size must be independent of instance coordinates"));
             }
             builder.emit(node)?;
+        } else if matches!(node.operation, NodeOp::InstanceFieldPreview) {
+            if uses_local || scoped.contains(&builder.incoming.get(&PortRef::new(id,"grid")).map(|r|r.node.clone()).unwrap_or_default()) {
+                return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"preview needs a fixed grid and a field independent of local material coordinates"));
+            }
+            let chain=crate::compiler_order::emission_order(document,id);
+            let field_nodes=chain.iter().filter(|name| scoped.contains(*name));
+            expanded+=field_nodes.clone().count();
+            if expanded>HARD_MAX_NODES {return Err(Error::invalid(ErrorCode::Budget,Some(id),None,"field preview exceeds node budget"));}
+            let grid=builder.input(id,"grid").expr;
+            let result=format!("ng_preview{}",builder.values);
+            builder.code.push_str(&format!("    var {result}=0.0;\n    {{\n        let dims=clamp(round({grid}),vec2<f32>(1.0),vec2<f32>(256.0));\n        let cell=clamp(floor(p/fx.size.xy*dims),vec2<f32>(0.0),dims-vec2<f32>(1.0));\n        let ng_i=u32(cell.y*dims.x+cell.x);\n        let ng_current=ng_instance(ng_shape(vec2<f32>(0.0),0.0,vec4<f32>(1.0)),p,vec2<f32>(0.0),dims.x,dims.x*dims.y,0.0,vec2<f32>(1.0));\n"));
+            let outer=std::mem::take(&mut builder.cache);
+            let original=builder.symbols.clone();
+            for name in field_nodes { builder.emit(nodes[name.as_str()])?; }
+            let weight=builder.input(id,"field").expr;
+            builder.code.push_str(&format!("        {result}=clamp({weight},0.0,1.0);\n    }}\n"));
+            builder.symbols=original;
+            builder.cache=outer;
+            builder.put(node,"color",ValueType::Color,format!("vec4<f32>(vec3<f32>({result}),1.0)"),None,false);
         } else if matches!(node.operation, NodeOp::InstanceRender) {
             let mut source = id.as_str();
             loop {
@@ -1242,7 +1298,9 @@ fn compile_plan(
             builder.cache = outer;
             let result = if document.alpha_mode == AlphaMode::Premultiplied { acc } else { format!("vec4<f32>({acc}.rgb/max({acc}.a,1.0e-8),{acc}.a)") };
             builder.put(node,"color",ValueType::Color,result,None,false);
-        } else if matches!(node.operation,NodeOp::InstanceLocal | NodeOp::InstanceContext | NodeOp::InstanceWave | NodeOp::InstanceRadial | NodeOp::InstanceTransform) || dependent {
+        } else if matches!(node.operation,NodeOp::InstanceLocal | NodeOp::InstanceContext | NodeOp::InstanceWave | NodeOp::InstanceRadial |
+            NodeOp::InstanceLinear | NodeOp::InstanceNoise | NodeOp::InstanceRandom | NodeOp::InstanceLayer { .. } |
+            NodeOp::InstancePathField { .. } | NodeOp::InstanceSdf | NodeOp::InstanceTransform) || dependent {
             if uses_local && matches!(node.operation,NodeOp::InstanceTransform) {
                 return Err(Error::invalid(ErrorCode::TypeMismatch,Some(id),None,"local coordinates cannot drive the transform that defines them"));
             }
@@ -1282,7 +1340,7 @@ fn compile_plan(
     };
     let mut support = helpers(document.alpha_mode);
     let used = |f: fn(&NodeOp) -> bool| plan.reachable_nodes.iter().any(|id| f(&nodes[id.as_str()].operation));
-    if used(|op| matches!(op,NodeOp::InstanceRender | NodeOp::InstanceShape | NodeOp::InstanceRing | NodeOp::InstanceGrid)) {
+    if used(|op| matches!(op,NodeOp::InstanceRender | NodeOp::InstanceFieldPreview | NodeOp::InstanceShape | NodeOp::InstanceRing | NodeOp::InstanceGrid)) {
         support.push_str(r#"
 struct ng_shape { extent:vec2<f32>, radius:f32, color:vec4<f32> }
 struct ng_instance { shape:ng_shape, center:vec2<f32>, step_xy:vec2<f32>, columns:f32, count:f32, angle:f32, scale:vec2<f32> }
@@ -1397,7 +1455,7 @@ fn ng_polar_repeat(p:vec2<f32>,center:vec2<f32>,segments_input:f32,rotation:f32)
         support.push_str(r#"fn ng_arc(p:vec2<f32>,radius_input:f32,start_input:f32,end_input:f32,width_input:f32)->f32{let radius=max(radius_input,0.0);let half_width=max(width_input,0.0)*0.5;let delta=end_input-start_input;let start=start_input*0.017453292519943295;let a=vec2<f32>(radius*cos(start),radius*sin(start));if abs(delta)<=1.0e-6{return length(p-a)-half_width;}if abs(delta)>=360.0{return abs(length(p)-radius)-half_width;}let sweep=delta-floor(delta/360.0)*360.0;let end=(start_input+sweep)*0.017453292519943295;let angle=atan2(p.y,p.x);let relative=ng_mod1(angle-start,6.283185307179586);let radial=abs(length(p)-radius);let b=vec2<f32>(radius*cos(end),radius*sin(end));let endpoint=min(length(p-a),length(p-b));let distance=select(endpoint,radial,relative<=sweep*0.017453292519943295);return distance-half_width;}
 "#);
     }
-    if used(|op| matches!(op,NodeOp::Random | NodeOp::InstanceContext)) {
+    if used(|op| matches!(op,NodeOp::Random | NodeOp::InstanceContext | NodeOp::InstanceRandom)) {
         support.push_str(r#"fn ng_random(index:f32,seed:f32,lane:u32)->f32{var state=(lane*0xd1b54a35u)^bitcast<u32>(i32(floor(clamp(index,-16777216.0,16777216.0))))^(bitcast<u32>(i32(floor(clamp(seed,-65535.0,65535.0))))*0x9e3779b9u);state=state^(state>>16u);state=state*0x7feb352du;state=state^(state>>15u);state=state*0x846ca68bu;state=state^(state>>16u);return f32(state>>8u)*(1.0/16777216.0);}
 "#);
     }
@@ -1422,7 +1480,7 @@ fn ng_polar_repeat(p:vec2<f32>,center:vec2<f32>,segments_input:f32,rotation:f32)
     if plan
         .reachable_nodes
         .iter()
-        .any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Noise { .. }))
+        .any(|id| matches!(nodes[id.as_str()].operation, NodeOp::Noise { .. } | NodeOp::InstanceNoise))
     {
         support.push_str(include_str!("noise.wgsl"));
     }
@@ -1677,6 +1735,7 @@ struct Symbol {
     image: Option<ImageHandle>,
 }
 struct Builder<'a> {
+    path_rows: BTreeMap<String,usize>,
     document: &'a GraphDocument,
     slots: &'a BTreeMap<String, usize>,
     incoming: BTreeMap<PortRef, PortRef>,
@@ -1694,6 +1753,7 @@ impl<'a> Builder<'a> {
         Self {
             document,
             slots: &plan.parameter_slots,
+            path_rows: BTreeMap::new(),
             incoming: document
                 .connections
                 .iter()
@@ -2258,14 +2318,54 @@ impl<'a> Builder<'a> {
                 self.put(node,"center",ValueType::Vec2,"ng_current.center".into(),None,false);
                 self.put(node,"random",ValueType::Float,format!("ng_random(f32(ng_i),{seed},0u)"),None,false);
             }
-            InstanceWave | InstanceRadial => {
-                let expr=if matches!(node.operation,InstanceWave) {
-                    format!("(0.5+0.5*sin((fx.clock.x-f32(ng_i)*{})*6.28318530718*{}+radians({})))",input("delay").expr,input("frequency").expr,input("phase").expr)
-                }else{
-                    format!("(1.0-smoothstep(0.0,max({},0.00001),length(ng_current.center-{}*fx.size.xy)))",input("radius").expr,input("focus").expr)
+            InstanceWave | InstanceRadial | InstanceLinear | InstanceNoise | InstanceRandom | InstanceLayer { .. } |
+            InstancePathField { .. } | InstanceSdf | InstanceFieldMix { .. } | InstanceRemap { .. } => {
+                let expr=match &node.operation {
+                    InstanceWave => format!("(0.5+0.5*sin((fx.clock.x-f32(ng_i)*{})*6.28318530718*{}+radians({})))",input("delay").expr,input("frequency").expr,input("phase").expr),
+                    InstanceRadial => format!("(1.0-smoothstep(0.0,max({},0.00001),length(ng_current.center-{}*fx.size.xy)))",input("radius").expr,input("focus").expr),
+                    InstanceLinear => {
+                        let a=input("start").expr;
+                        let delta=format!("(({}-{a})*fx.size.xy)",input("end").expr);
+                        format!("clamp(dot(ng_current.center-{a}*fx.size.xy,{delta})/max(dot({delta},{delta}),1.0e-8),0.0,1.0)")
+                    }
+                    InstanceRandom => format!("ng_random(f32(ng_i),{},0u)",input("seed").expr),
+                    InstanceNoise => format!("ng_noise(ng_current.center/fx.size.y*{}+vec2<f32>(fx.clock.x*{},0.0),bitcast<u32>(i32(clamp({},-65535.0,65535.0))),1u)",input("scale").expr,input("speed").expr,input("seed").expr),
+                    InstancePathField { .. } => {
+                        let expr=format!("ng_path_weight(ng_current.center,{},{})",self.path_rows[&node.id],input("radius").expr);
+                        self.samples+=98;
+                        expr
+                    }
+                    InstanceLayer { mode } => {
+                        let image=input("image").image.unwrap();
+                        let sample=image.sample("(ng_current.center/fx.size.xy)",SampleCoordinates::Uv);
+                        self.samples+=if matches!(image,ImageHandle::Resource { .. }) {4} else {1};
+                        let value=if mode=="alpha" {format!("{sample}.a")} else {format!("dot(ng_to_straight({sample}).rgb,vec3<f32>(0.2126,0.7152,0.0722))")};
+                        format!("select(0.0,clamp({value},0.0,1.0),all(ng_current.center>=vec2<f32>(0.0)) && all(ng_current.center<fx.size.xy))")
+                    }
+                    InstanceSdf => format!("(1.0-smoothstep(0.0,max({},1.0e-5),{}))",input("feather").expr,input("distance").expr),
+                    InstanceFieldMix { mode } => {
+                        let a=input("a").expr;
+                        let b=input("b").expr;
+                        let value=match mode.as_str() {
+                            "add"=>format!("{a}+{b}"),"multiply"=>format!("{a}*{b}"),"subtract"=>format!("{a}-{b}"),
+                            "min"|"max"=>format!("{mode}({a},{b})"),_=>unreachable!()
+                        };
+                        format!("clamp({value},0.0,1.0)")
+                    }
+                    InstanceRemap { mode } => {
+                        let [x,a,b,c,d]=["field","low","high","out_low","out_high"].map(|p|input(p).expr);
+                        let t=format!("clamp(({x}-{a})*select(-1.0,1.0,{b}>={a})/max(abs({b}-{a}),1.0e-6),0.0,1.0)");
+                        let u=match mode.as_str() {
+                            "smooth"=>format!("smoothstep(0.0,1.0,{t})"),"in"=>format!("({t}*{t})"),
+                            "out"=>format!("({t}*(2.0-{t}))"),_=>t
+                        };
+                        format!("clamp(mix({c},{d},{u}),0.0,1.0)")
+                    }
+                    _=>unreachable!()
                 };
-                self.put(node,"field",ValueType::Field,expr.clone(),None,false);
-                self.put(node,"weight",ValueType::Float,expr,None,false);
+                self.put(node,"field",ValueType::Field,expr,None,false);
+                let weight=self.symbols[&PortRef::new(&node.id,"field")].expr.clone();
+                self.put(node,"weight",ValueType::Float,weight,None,false);
             }
             InstanceField => self.put(node,"field",ValueType::Field,format!("clamp({},0.0,1.0)",input("value").expr),None,false),
             InstanceTransform => {
@@ -2273,7 +2373,7 @@ impl<'a> Builder<'a> {
                 let [base,w,shift,angle,scale,tint,amount]=args;
                 self.put(node,"instances",ValueType::Instances,format!("ng_effect({base},{w},{shift},{angle},{scale},ng_to_straight({tint}),{amount})"),None,false);
             }
-            InstanceRender => unreachable!(),
+            InstanceRender | InstanceFieldPreview => unreachable!(),
             PathRepeat => {
                 let p = input("position").expr;
                 let args = ["start", "control_a", "control_b", "end", "copies"].map(|port| input(port).expr);

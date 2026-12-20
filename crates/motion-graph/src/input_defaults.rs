@@ -196,6 +196,33 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
         NodeOp::InstanceContext => {
             add("seed", InputValue::Float(17.));
         }
+        NodeOp::InstanceLinear => {
+            add("start", InputValue::Vec2([0.,0.5]));
+            add("end", InputValue::Vec2([1.,0.5]));
+        }
+        NodeOp::InstanceNoise => {
+            add("scale", InputValue::Float(4.));
+            add("speed", InputValue::Float(0.3));
+            add("seed", InputValue::Float(17.));
+        }
+        NodeOp::InstanceRandom => {
+            add("seed", InputValue::Float(17.));
+        }
+        NodeOp::InstancePathField { .. } => {
+            add("radius", InputValue::Float(120.));
+        }
+        NodeOp::InstanceSdf => {
+            add("feather", InputValue::Float(32.));
+        }
+        NodeOp::InstanceRemap { .. } => {
+            add("low", InputValue::Float(0.));
+            add("high", InputValue::Float(1.));
+            add("out_low", InputValue::Float(0.));
+            add("out_high", InputValue::Float(1.));
+        }
+        NodeOp::InstanceFieldPreview => {
+            add("grid", InputValue::Vec2([16.,9.]));
+        }
         NodeOp::InstanceWave => {
             add("frequency", InputValue::Float(0.5));
             add("delay", InputValue::Float(0.12));

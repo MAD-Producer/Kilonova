@@ -47,7 +47,8 @@ fn sample(knots: &[Knot], closed: bool, uniform: bool, aspect: f32) -> Vec<[f64;
 pub fn atlas(paths: &[&NodeOp], slot: usize) -> Result<(Vec<u8>,String)> {
     let mut pixels = Vec::with_capacity(paths.len()*WIDTH*8);
     for op in paths {
-        let NodeOp::InstanceSpline {knots,closed,uniform,aspect} = op else { unreachable!() };
+        let (NodeOp::InstanceSpline {knots,closed,uniform,aspect} |
+            NodeOp::InstancePathField {knots,closed,uniform,aspect}) = op else { unreachable!() };
         let line=sample(knots,*closed,*uniform,*aspect);
         for axis in 0..2 {
             for p in &line {
@@ -64,6 +65,19 @@ pub fn atlas(paths: &[&NodeOp], slot: usize) -> Result<(Vec<u8>,String)> {
 fn ng_axis(x:i32,y:i32)->f32{
     let bytes=round(textureLoad(resourceSLOT,vec2<i32>(x,y),0).rgb*255.0);
     return dot(bytes,vec3<f32>(1.0,256.0,65536.0))/524287.0-16.0;
+}
+fn ng_path_weight(p:vec2<f32>,row:i32,radius:f32)->f32{
+    var a=vec2<f32>(ng_axis(0,row),ng_axis(0,row+1))*fx.size.xy;
+    var dist=1.0e30;
+    for(var k=1;k<=48;k=k+1){
+        let i=(k*2047+24)/48;
+        let b=vec2<f32>(ng_axis(i,row),ng_axis(i,row+1))*fx.size.xy;
+        let v=b-a;
+        let delta=p-a-v*clamp(dot(p-a,v)/max(dot(v,v),1.0e-8),0.0,1.0);
+        dist=min(dist,dot(delta,delta));
+        a=b;
+    }
+    return 1.0-smoothstep(0.0,max(radius,0.00001),sqrt(dist));
 }
 fn ng_spline_at(base:ng_instance,idx:f32,row:i32,offset:f32,follow:bool,cycle:bool)->ng_instance{
     var item=base;

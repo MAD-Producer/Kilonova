@@ -178,6 +178,38 @@ fn graph_for(operation: NodeOp) -> GraphDocument {
 }
 
 #[test]
+fn field_preview_supports_mixed_sources_and_rejects_invalid_modes() {
+    let mut graph = graph_for(NodeOp::Time);
+    graph.nodes.clear();
+    graph.connections.clear();
+    graph.public_parameters.clear();
+    graph.format_version = 2;
+    for (id, op) in [
+        ("noise", NodeOp::InstanceNoise),
+        ("linear", NodeOp::InstanceLinear),
+        ("mix", NodeOp::InstanceFieldMix { mode: "multiply".into() }),
+        ("curve", NodeOp::InstanceRemap { mode: "smooth".into() }),
+        ("preview", NodeOp::InstanceFieldPreview),
+        ("output", NodeOp::ColorOutput),
+    ] {
+        let mut node = Node::new(id, op);
+        node.input_defaults = authoring_input_defaults(&node.operation);
+        graph.nodes.push(node);
+    }
+    graph.connections.extend([
+        Connection::new("noise", "field", "mix", "a"),
+        Connection::new("linear", "field", "mix", "b"),
+        Connection::new("mix", "field", "curve", "field"),
+        Connection::new("curve", "field", "preview", "field"),
+        Connection::new("preview", "color", "output", "color"),
+    ]);
+    let mut graph = GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
+    compile(&graph, &CompileOptions::default()).unwrap();
+    graph.nodes[2].operation = NodeOp::InstanceFieldMix { mode: "unknown".into() };
+    assert!(compile(&graph, &CompileOptions::default()).is_err());
+}
+
+#[test]
 fn spline_resources_survive_serialization_and_reject_bad_paths() {
     let mut graph = graph_for(NodeOp::Time);
     graph.nodes.clear();
