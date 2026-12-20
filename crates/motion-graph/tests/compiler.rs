@@ -85,6 +85,7 @@ fn graph_for(operation: NodeOp) -> GraphDocument {
             ValueType::Color => ("color", "value"),
             ValueType::Bool => ("boolean", "value"),
             ValueType::Image => ("image", "image"),
+            ValueType::Shape | ValueType::Instances | ValueType::Field => unreachable!("instance chains have a dedicated fixture"),
             ValueType::DistancePixels => ("base_circle", "distance"),
         };
         graph
@@ -174,6 +175,69 @@ fn graph_for(operation: NodeOp) -> GraphDocument {
         to: PortRef::new("output", "color"),
     });
     graph
+}
+
+#[test]
+fn instance_fields_compile_in_the_renderers_scope() {
+    for distribution in [NodeOp::InstanceGrid, NodeOp::InstanceRing] {
+        let mut graph = graph_for(NodeOp::Time);
+        graph.format_version = 2;
+        graph.nodes.clear();
+        graph.public_parameters.clear();
+        graph.connections.clear();
+        for (id, op) in [
+            ("shape", NodeOp::InstanceShape),
+            ("layout", distribution),
+            ("wave", NodeOp::InstanceWave),
+            ("context", NodeOp::InstanceContext),
+            ("transform", NodeOp::InstanceTransform),
+            ("render", NodeOp::InstanceRender),
+            ("output", NodeOp::ColorOutput),
+        ] {
+            let mut node = Node::new(id, op);
+            node.input_defaults = authoring_input_defaults(&node.operation);
+            graph.nodes.push(node);
+        }
+        graph.connections.extend([
+            Connection::new("shape", "shape", "layout", "shape"),
+            Connection::new("layout", "instances", "transform", "instances"),
+            Connection::new("context", "random", "wave", "delay"),
+            Connection::new("wave", "field", "transform", "field"),
+            Connection::new("transform", "instances", "render", "instances"),
+            Connection::new("render", "color", "output", "color"),
+        ]);
+        let mut graph = GraphDocument::from_json(&graph.to_json().unwrap()).unwrap();
+        for alpha in [AlphaMode::Straight, AlphaMode::Premultiplied] {
+            graph.alpha_mode = alpha;
+            compile(&graph, &CompileOptions::default()).unwrap();
+        }
+        graph.nodes.push(Node::new("second", NodeOp::InstanceRender));
+        let mut mix = Node::new("mix", NodeOp::Blend {mode: ColorBlendMode::Normal});
+        mix.input_defaults = authoring_input_defaults(&mix.operation);
+        graph.nodes.push(mix);
+        graph.nodes.push(Node::new("amount", NodeOp::InstanceField));
+        let mut radial = Node::new("radial", NodeOp::InstanceRadial);
+        radial.input_defaults = authoring_input_defaults(&radial.operation);
+        graph.nodes.push(radial);
+        let mut other = Node::new("other", NodeOp::InstanceTransform);
+        other.input_defaults = authoring_input_defaults(&other.operation);
+        graph.nodes.push(other);
+        graph.connections[5].from.node = "mix".into();
+        graph.connections.extend([
+            Connection::new("transform","instances","other","instances"),
+            Connection::new("radial","weight","amount","value"),
+            Connection::new("amount","field","other","field"),
+            Connection::new("other","instances","second","instances"),
+            Connection::new("second","color","mix","source"),
+            Connection::new("render","color","mix","backdrop"),
+        ]);
+        compile(&graph, &CompileOptions::default()).unwrap();
+        graph.connections.push(Connection::new("context","random","mix","factor"));
+        assert!(compile(&graph, &CompileOptions::default()).is_err());
+        graph.connections.pop();
+        graph.connections[3].from.port = "weight".into();
+        assert!(compile(&graph, &CompileOptions::default()).is_err());
+    }
 }
 
 #[test]

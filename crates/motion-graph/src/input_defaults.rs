@@ -156,6 +156,44 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("rotation", InputValue::Float(0.));
         }
         NodeOp::Tile => add("grid_count", InputValue::Vec2([4.; 2])),
+        NodeOp::InstanceShape => {
+            add("half_size", InputValue::Vec2([65.,40.]));
+            add("radius", InputValue::Float(22.));
+            add("color", InputValue::Color([1.,0.2,0.35,1.]));
+        }
+        NodeOp::InstanceGrid => {
+            add("grid", InputValue::Vec2([6.,3.]));
+            add("spacing", InputValue::Vec2([220.,220.]));
+            add("center", InputValue::Vec2([0.5,0.5]));
+        }
+        NodeOp::InstanceRing => {
+            add("copies", InputValue::Float(12.));
+            add("radius", InputValue::Float(320.));
+            add("center", InputValue::Vec2([0.5,0.5]));
+            add("angle", InputValue::Float(-90.));
+        }
+        NodeOp::InstanceContext => {
+            add("seed", InputValue::Float(17.));
+        }
+        NodeOp::InstanceWave => {
+            add("frequency", InputValue::Float(0.5));
+            add("delay", InputValue::Float(0.12));
+            add("phase", InputValue::Float(0.));
+        }
+        NodeOp::InstanceRadial => {
+            add("focus", InputValue::Vec2([0.5,0.5]));
+            add("radius", InputValue::Float(700.));
+        }
+        NodeOp::InstanceField => {
+            add("value", InputValue::Float(1.));
+        }
+        NodeOp::InstanceTransform => {
+            add("shift", InputValue::Vec2([0.,-100.]));
+            add("rotation", InputValue::Float(90.));
+            add("scale", InputValue::Vec2([1.2,1.2]));
+            add("tint", InputValue::Color([0.1,0.75,1.,1.]));
+            add("strength", InputValue::Float(1.));
+        }
         NodeOp::PathRepeat => {
             add("start", InputValue::Vec2([0.08, 0.68]));
             add("control_a", InputValue::Vec2([0.33, -0.18]));

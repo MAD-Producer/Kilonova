@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PortSemantic {
+    Shape,
+    Instances,
+    Field,
     PositionPixels,
     Uv,
     SizePixels,
@@ -26,6 +29,9 @@ pub enum PortSemantic {
 impl PortSemantic {
     pub fn label(self) -> (&'static str, &'static str) {
         match self {
+            Self::Shape => ("图形", "Shape"),
+            Self::Instances => ("实例", "Instances"),
+            Self::Field => ("场", "Field"),
             Self::PositionPixels => ("像素位置", "Position · px"),
             Self::Uv => ("归一化 UV", "Normalized UV"),
             Self::SizePixels => ("像素长度/尺寸", "Length / size · px"),
@@ -94,6 +100,9 @@ pub fn node_port_specs(node: &Node, parameters: &[PublicParameter]) -> Result<Po
 
 fn generic(value_type: ValueType) -> PortSemantic {
     match value_type {
+        ValueType::Shape => PortSemantic::Shape,
+        ValueType::Instances => PortSemantic::Instances,
+        ValueType::Field => PortSemantic::Field,
         ValueType::Float => PortSemantic::Scalar,
         ValueType::Vec2 | ValueType::Vec3 => PortSemantic::Vector,
         ValueType::Color => PortSemantic::Color,
@@ -113,6 +122,49 @@ fn semantic(
         return port.semantic;
     }
     use PortSemantic::*;
+    match (op,id) {
+        (NodeOp::InstanceShape, "half_size") => return SizePixels,
+        (NodeOp::InstanceShape, "radius") => return SizePixels,
+        (NodeOp::InstanceShape, "color") => return Color,
+        (NodeOp::InstanceShape, "shape") => return Shape,
+        (NodeOp::InstanceGrid, "shape") => return Shape,
+        (NodeOp::InstanceGrid, "grid") => return Count,
+        (NodeOp::InstanceGrid, "spacing") => return SizePixels,
+        (NodeOp::InstanceGrid, "center") => return Uv,
+        (NodeOp::InstanceGrid, "instances") => return Instances,
+        (NodeOp::InstanceRing, "shape") => return Shape,
+        (NodeOp::InstanceRing, "copies") => return Count,
+        (NodeOp::InstanceRing, "radius") => return SizePixels,
+        (NodeOp::InstanceRing, "center") => return Uv,
+        (NodeOp::InstanceRing, "angle") => return Angle,
+        (NodeOp::InstanceRing, "instances") => return Instances,
+        (NodeOp::InstanceContext, "seed") => return Scalar,
+        (NodeOp::InstanceContext, "index") => return Index,
+        (NodeOp::InstanceContext, "count") => return Count,
+        (NodeOp::InstanceContext, "center") => return PositionPixels,
+        (NodeOp::InstanceContext, "random") => return Scalar,
+        (NodeOp::InstanceWave, "frequency") => return Scalar,
+        (NodeOp::InstanceWave, "delay") => return Seconds,
+        (NodeOp::InstanceWave, "phase") => return Angle,
+        (NodeOp::InstanceWave, "field") => return Field,
+        (NodeOp::InstanceWave, "weight") => return Scalar,
+        (NodeOp::InstanceRadial, "focus") => return Uv,
+        (NodeOp::InstanceRadial, "radius") => return SizePixels,
+        (NodeOp::InstanceRadial, "field") => return Field,
+        (NodeOp::InstanceRadial, "weight") => return Scalar,
+        (NodeOp::InstanceField, "value") => return Scalar,
+        (NodeOp::InstanceField, "field") => return Field,
+        (NodeOp::InstanceTransform, "instances") => return Instances,
+        (NodeOp::InstanceTransform, "field") => return Field,
+        (NodeOp::InstanceTransform, "shift") => return SizePixels,
+        (NodeOp::InstanceTransform, "rotation") => return Angle,
+        (NodeOp::InstanceTransform, "scale") => return Vector,
+        (NodeOp::InstanceTransform, "tint") => return Color,
+        (NodeOp::InstanceTransform, "strength") => return Scalar,
+        (NodeOp::InstanceRender, "instances") => return Instances,
+        (NodeOp::InstanceRender, "color") => return Color,
+        _ => {}
+    }
     if output {
         return match op {
             NodeOp::Position | NodeOp::Transform2D => PositionPixels,
@@ -337,6 +389,49 @@ pub(crate) fn check_specs(
 
 type Help = (&'static str, &'static str, &'static str, &'static str);
 fn help(op: &NodeOp, id: &str, output: bool, semantic: PortSemantic) -> Help {
+    match (op,id) {
+        (NodeOp::InstanceShape, "half_size") => return ("半尺寸", "half_size", "半尺寸", "half_size"),
+        (NodeOp::InstanceShape, "radius") => return ("圆角", "radius", "圆角", "radius"),
+        (NodeOp::InstanceShape, "color") => return ("颜色", "color", "颜色", "color"),
+        (NodeOp::InstanceShape, "shape") => return ("图形", "shape", "图形", "shape"),
+        (NodeOp::InstanceGrid, "shape") => return ("图形", "shape", "图形", "shape"),
+        (NodeOp::InstanceGrid, "grid") => return ("列与行", "grid", "列与行", "grid"),
+        (NodeOp::InstanceGrid, "spacing") => return ("间距", "spacing", "间距", "spacing"),
+        (NodeOp::InstanceGrid, "center") => return ("中心", "center", "中心", "center"),
+        (NodeOp::InstanceGrid, "instances") => return ("实例", "instances", "实例", "instances"),
+        (NodeOp::InstanceRing, "shape") => return ("图形", "shape", "图形", "shape"),
+        (NodeOp::InstanceRing, "copies") => return ("数量", "copies", "数量", "copies"),
+        (NodeOp::InstanceRing, "radius") => return ("半径", "radius", "半径", "radius"),
+        (NodeOp::InstanceRing, "center") => return ("中心", "center", "中心", "center"),
+        (NodeOp::InstanceRing, "angle") => return ("起始角度", "angle", "起始角度", "angle"),
+        (NodeOp::InstanceRing, "instances") => return ("实例", "instances", "实例", "instances"),
+        (NodeOp::InstanceContext, "seed") => return ("随机种子", "seed", "随机种子", "seed"),
+        (NodeOp::InstanceContext, "index") => return ("实例序号", "index", "实例序号", "index"),
+        (NodeOp::InstanceContext, "count") => return ("总数", "count", "总数", "count"),
+        (NodeOp::InstanceContext, "center") => return ("初始中心", "center", "初始中心", "center"),
+        (NodeOp::InstanceContext, "random") => return ("随机值", "random", "随机值", "random"),
+        (NodeOp::InstanceWave, "frequency") => return ("频率", "frequency", "频率", "frequency"),
+        (NodeOp::InstanceWave, "delay") => return ("间隔", "delay", "间隔", "delay"),
+        (NodeOp::InstanceWave, "phase") => return ("相位", "phase", "相位", "phase"),
+        (NodeOp::InstanceWave, "field") => return ("场", "field", "场", "field"),
+        (NodeOp::InstanceWave, "weight") => return ("权重", "weight", "权重", "weight"),
+        (NodeOp::InstanceRadial, "focus") => return ("焦点", "focus", "焦点", "focus"),
+        (NodeOp::InstanceRadial, "radius") => return ("影响半径", "radius", "影响半径", "radius"),
+        (NodeOp::InstanceRadial, "field") => return ("场", "field", "场", "field"),
+        (NodeOp::InstanceRadial, "weight") => return ("权重", "weight", "权重", "weight"),
+        (NodeOp::InstanceField, "value") => return ("权重", "value", "权重", "value"),
+        (NodeOp::InstanceField, "field") => return ("场", "field", "场", "field"),
+        (NodeOp::InstanceTransform, "instances") => return ("实例", "instances", "实例", "instances"),
+        (NodeOp::InstanceTransform, "field") => return ("场", "field", "场", "field"),
+        (NodeOp::InstanceTransform, "shift") => return ("位移", "shift", "位移", "shift"),
+        (NodeOp::InstanceTransform, "rotation") => return ("旋转", "rotation", "旋转", "rotation"),
+        (NodeOp::InstanceTransform, "scale") => return ("目标缩放", "scale", "目标缩放", "scale"),
+        (NodeOp::InstanceTransform, "tint") => return ("目标颜色", "tint", "目标颜色", "tint"),
+        (NodeOp::InstanceTransform, "strength") => return ("着色强度", "strength", "着色强度", "strength"),
+        (NodeOp::InstanceRender, "instances") => return ("实例", "instances", "实例", "instances"),
+        (NodeOp::InstanceRender, "color") => return ("颜色", "color", "颜色", "color"),
+        _ => {}
+    }
     if let NodeOp::Timeline { unit, .. } = op {
         return match (id, unit) {
             ("time", TimelineUnit::Frames) => ("帧号", "Frame", "留空时读取当前帧号，连接后使用输入的帧号。", "Defaults to the current frame when disconnected."),
@@ -617,6 +712,15 @@ pub fn node_description(operation: &NodeOp) -> (&'static str, &'static str) {
         NodeOp::Time => ("输出效果局部秒 fx.clock.x，保留小数。用速度换算为位移后再连接像素位置。","Outputs effect-local seconds fx.clock.x, including fractions. Convert using a speed before producing a pixel position."),
         NodeOp::Clock => ("输出局部秒、帧和帧率，按开始时间和时长生成进度。","Local seconds, frame, frame rate and progress over a duration."),
         NodeOp::ImageCoordinates => ("输出图像的 UV、像素位置、中心、尺寸和宽高比。","Image UV, pixel position, center, size and aspect ratio."),
+        NodeOp::InstanceShape => ("用半尺寸、圆角和颜色定义可重复的图形。", "Instance Shape"),
+        NodeOp::InstanceGrid => ("以画幅中心为原点按行排列，最多 256 个实例。", "Instance Grid"),
+        NodeOp::InstanceRing => ("按角度环绕中心排列，最多 256 个实例。", "Instance Ring"),
+        NodeOp::InstanceContext => ("自动读取所在渲染分支的原始中心、序号、数量和稳定随机值。", "Instance Context"),
+        NodeOp::InstanceWave => ("按实例序号错开波形，自动读取当前时间。", "Instance Wave Field"),
+        NodeOp::InstanceRadial => ("根据实例的初始中心到焦点的距离计算权重。", "Instance Radial Field"),
+        NodeOp::InstanceField => ("将公式或多个场组合得到的数值限制在零到一之间。", "Instance Field"),
+        NodeOp::InstanceTransform => ("用场控制每个实例的位移、旋转、缩放和着色，可串联多个影响器。", "Instance Transform"),
+        NodeOp::InstanceRender => ("按序号从小到大叠加实例，保留透明背景和跨单元的图形。", "Instance Render"),
         NodeOp::PathRepeat => ("沿三次贝塞尔曲线等参数分布 1 至 64 个单元，返回最近单元的局部坐标、中心和序号。","Places 1 to 64 copies at equal parameter steps along a cubic Bezier curve and returns the nearest copy."),
         NodeOp::FrameIndex => ("输出效果局部帧 fx.clock.y，保留小数；它不是秒数。","Outputs effect-local frames fx.clock.y, including fractions; it is not a seconds value."),
         NodeOp::Resolution => ("输出原图层逻辑像素尺寸 (宽,高)，不是预览纹理尺寸。","Outputs original layer logical-pixel dimensions (width,height), not preview texture size."),
