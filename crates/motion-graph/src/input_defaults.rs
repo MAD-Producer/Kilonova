@@ -285,6 +285,8 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("value", InputValue::Float(1.));
         }
         NodeOp::InstanceTransform => {
+            add("opacity", InputValue::Float(1.));
+            add("replace_color", InputValue::Bool(false));
             add("shift", InputValue::Vec2([0.,-100.]));
             add("rotation", InputValue::Float(90.));
             add("scale", InputValue::Vec2([1.2,1.2]));

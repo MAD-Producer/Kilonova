@@ -552,6 +552,12 @@ fn instance_fields_compile_in_the_renderers_scope() {
             graph.alpha_mode = alpha;
             compile(&graph, &CompileOptions::default()).unwrap();
         }
+        let mut legacy=graph.clone();
+        let old=legacy.nodes.iter_mut().find(|n|n.id=="transform").unwrap();
+        old.input_defaults.remove("opacity");
+        old.input_defaults.remove("replace_color");
+        compile(&legacy,&CompileOptions::default()).unwrap();
+        graph.connections.push(Connection::new("context","random","transform","opacity"));
         graph.nodes.push(Node::new("second", NodeOp::InstanceRender));
         let mut mix = Node::new("mix", NodeOp::Blend {mode: ColorBlendMode::Normal});
         mix.input_defaults = authoring_input_defaults(&mix.operation);
