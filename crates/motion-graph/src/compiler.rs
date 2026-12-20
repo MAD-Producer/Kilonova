@@ -498,6 +498,12 @@ pub fn node_ports(node: &Node, parameters: &[PublicParameter]) -> Result<NodePor
                 ("length",ValueType::Float),("minimum",ValueType::Vec2),("maximum",ValueType::Vec2),("closed",ValueType::Bool),
                 ("count",ValueType::Float),("segment_length",ValueType::Float)])
         }
+        NodeOp::PathCoverage {mode} => {
+            if !matches!(mode.as_str(),"fill"|"stroke") {
+                return Err(Error::invalid(ErrorCode::InvalidValue,Some(&node.id),Some("mode"),"expected fill or stroke"));
+            }
+            (vec![("path",ValueType::Shape),("width",ValueType::Float),("feather",ValueType::Float)],vec![("coverage",ValueType::Float)])
+        }
         NodeOp::PathSample => (vec![("path",ValueType::Shape),("progress",ValueType::Float)],
             vec![("position",ValueType::Vec2),("tangent",ValueType::Vec2),("normal",ValueType::Vec2),("angle",ValueType::Float)]),
         NodeOp::ShapeSelect => (vec![("a",ValueType::Shape),("b",ValueType::Shape),("index",ValueType::Float)],vec![("shape",ValueType::Shape)]),
@@ -1384,7 +1390,7 @@ fn compile_stage(
         let node = nodes[id.as_str()];
         let block_start = builder.code.len();
         let mut dependent = !scoped.is_empty() && document.connections.iter().any(|e| e.to.node == *id && scoped.contains(&e.from.node));
-        if matches!(node.operation,NodeOp::PathSample | NodeOp::PathDeform { .. } | NodeOp::InstanceAlongPath) {
+        if matches!(node.operation,NodeOp::PathCoverage { .. } | NodeOp::PathSample | NodeOp::PathDeform { .. } | NodeOp::InstanceAlongPath) {
             let path=&builder.incoming[&PortRef::new(id,"path")].node;
             let deform=matches!(node.operation,NodeOp::PathDeform { .. });
             if matches!(nodes[path.as_str()].operation,NodeOp::PathShape { .. } | NodeOp::PathInput { .. }) {
@@ -3069,10 +3075,22 @@ impl<'a> Builder<'a> {
                     self.put(node,name,ValueType::Vec2,format!("vec2<f32>(ng_axis({i},{row}),ng_axis({i},{row}+1))*fx.size.xy"),None,false);
                 }
             }
-            PathSample => {
+            PathSample | PathCoverage { .. } => {
                 let (path,warp)=self.path_source(&self.incoming[&PortRef::new(&node.id,"path")].node);
                 let row=self.path_rows[&path];
                 let size=if self.incoming.contains_key(&PortRef::new(&path,"path")) || self.document.nodes.iter().any(|n|n.id==path && matches!(n.operation,PathInput { .. })) {"fx.size.xy*0.5".into()} else {self.input(&path,"half_size").expr};
+                if let PathCoverage {mode}=&node.operation {
+                    let width=input("width").expr;
+                    let feather=input("feather").expr;
+                    let (stroke,fill)=if mode=="stroke" {("1.0","0.0")} else {("0.0","1.0")};
+                    let scale=format!("(1.3/(1.3+max({feather},0.0)))");
+                    let label=format!("ng_mask{}",self.values);
+                    self.values+=1;
+                    self.samples+=4;
+                    self.code.push_str(&format!("    let {label}=ng_paint_path(p-fx.size.xy*0.5,{row},abs({size}),{scale},{width},vec4<f32>({stroke}),vec4<f32>({fill}),0.0,1.0,0.0,ng_axis(1024,{row}+1)>0.5,0,true,{warp}).a;\n"));
+                    self.put(node,"coverage",ValueType::Float,label,None,false);
+                    return Ok(());
+                }
                 let t=input("progress").expr;
                 let label=format!("ng_sample{}",self.values);
                 self.values+=1;

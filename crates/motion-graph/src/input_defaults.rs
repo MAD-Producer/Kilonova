@@ -200,6 +200,10 @@ pub fn authoring_input_defaults(operation: &NodeOp) -> BTreeMap<String, InputVal
             add("reverse",InputValue::Bool(false));
             add("segment",InputValue::Float(0.0));
         }
+        NodeOp::PathCoverage { .. } => {
+            add("width",InputValue::Float(8.0));
+            add("feather",InputValue::Float(0.0));
+        }
         NodeOp::PathSample => add("progress",InputValue::Float(0.5)),
         NodeOp::PathDeform { .. } => {
             add("amplitude",InputValue::Float(15.));

@@ -468,6 +468,18 @@ fn sample_deformed_path_and_select_shapes() {
     live.nodes[0].input_defaults=authoring_input_defaults(&live.nodes[0].operation);
     live.connections[0]=Connection::new("line","path","warp","path");
     assert_eq!(run(&live).unwrap().report.package_resource_textures,1);
+    live.nodes.truncate(1);
+    for (id,op) in [("paint",NodeOp::PathCoverage{mode:"stroke".into()}),("rgba",NodeOp::CombineColor),("out",NodeOp::ColorOutput)] {
+        let mut node=Node::new(id,op);
+        node.input_defaults=authoring_input_defaults(&node.operation);
+        live.nodes.push(node);
+    }
+    live.connections=vec![
+        Connection::new("line","path","paint","path"),
+        Connection::new("paint","coverage","rgba","a"),
+        Connection::new("rgba","color","out","color"),
+    ];
+    assert_eq!(run(&live).unwrap().report.package_resource_textures,1);
     graph.connections[2]=Connection::new("marker","shape","sample","path");
     assert!(run(&graph).is_err());
     graph.connections[2]=Connection::new("line","shape","sample","path");
